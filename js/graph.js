@@ -53,7 +53,9 @@ export async function lot(requetes) {
 
 // Contenu d'un fichier du dossier d'application (via son adresse de téléchargement temporaire).
 export async function lireFichierAppli(chemin) {
-  const it = await graph(`/me/drive/special/approot:/${encodeURI(chemin)}?$select=id,size,eTag,@microsoft.graph.downloadUrl`);
+  // « select » sans « $ » : avec « $select », OneDrive personnel omet l'adresse de téléchargement (vérifié le 2026-11-28)
+  const it = await graph(`/me/drive/special/approot:/${encodeURI(chemin)}?select=id,size,eTag,@microsoft.graph.downloadUrl`);
+  if (!it["@microsoft.graph.downloadUrl"]) throw new Error(`adresse de téléchargement absente pour ${chemin}`);
   const r = await fetch(it["@microsoft.graph.downloadUrl"], { signal: AbortSignal.timeout(300000) });
   if (!r.ok) throw new Error(`téléchargement ${chemin} : ${r.status}`);
   return { reponse: r, eTag: it.eTag, taille: it.size };

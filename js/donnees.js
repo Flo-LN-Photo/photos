@@ -11,7 +11,7 @@ const REGLAGES_DEFAUT = {
   libelle_ac: "Photos à part",
   description_ac: "Photos des dossiers choisis dans les réglages, sans personne du foyer.",
   evenements_niveau2: [],    // dossiers dont les sous-dossiers sont des événements
-  whatsapp: "(^|[^0-9A-Za-z])(IMG|VID)-\\d{8}-WA\\d+",
+  whatsapp: "(^|[^0-9A-Za-z])(IMG|VID)-\\d{8}-WA\\d+|^WhatsApp (Image|Video|Vidéo) ",
 };
 
 export const etat = {
