@@ -9,6 +9,10 @@ import { graph } from "./graph.js";
 import * as cache from "./stockage.js";
 import { attribution, libelle, nomPays } from "./lieux.js";
 import * as envoi from "./ecran-envoi.js";
+import * as J from "./journal.js";
+import * as R from "./reconnaissance.js";
+import * as ecranConfirmer from "./ecran-confirmer.js";
+import { apresConstruction } from "./donnees.js";
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...enfants) => {
@@ -73,7 +77,61 @@ async function demarrer() {
   montrer("#appli");
   rafraichir();
   synchroniserDiscret();
+  // reconnaissance des nouvelles photos : journaux des appareils, puis analyse de ce qui reste
+  J.charger().then(() => { J.appliquer(); invalider(); comptes = null; rafraichir(true); majConfirmer(); analyseFond(); })
+    .catch((e) => console.warn("journaux de reconnaissance", e));
 }
+
+// ------------------------------------------------------------------ reconnaissance des nouvelles photos (étape 5)
+apresConstruction.push(() => J.appliquer());
+let analyseEnCours = false;
+const reglageAnalyse = () => { try { return localStorage.getItem("pf.analyse") || "wifi"; } catch { return "wifi"; } };
+function majConfirmer() {
+  const n = ecranConfirmer.nombre();
+  $("#onglet-confirmer").hidden = !n && !$("#onglet-confirmer").classList.contains("actif");
+  $("#nb-confirmer").textContent = n ? String(n) : "";
+}
+function etatAnalyse(t) { $("#etat-analyse").textContent = t; }
+async function analyseFond() {
+  if (analyseEnCours) return;
+  const r = reglageAnalyse();
+  if (r === "jamais") { etatAnalyse("Analyse des nouvelles photos désactivée sur cet appareil."); return; }
+  if (r === "wifi" && navigator.connection?.type === "cellular") { etatAnalyse("Analyse en attente du Wi-Fi."); return; }
+  const aFaire = etat.photos.filter((p) => !p.cat && p.ty === "i" && !p.q && !J.dejaAnalysee(p.id));
+  if (!aFaire.length) { etatAnalyse(""); return; }
+  analyseEnCours = true;
+  try {
+    if (!R.pret()) await R.preparer((t) => etatAnalyse(t ? "Préparation de la reconnaissance — " + t : ""));
+    let n = 0;
+    for (const p of aFaire) {
+      if (reglageAnalyse() === "jamais") break;
+      etatAnalyse(`Analyse des nouvelles photos : ${n + 1} / ${aFaire.length}`);
+      try { J.ajouterAnalyse(p.id, await R.analyser(p)); } catch (e) { console.warn("analyse", p.nom, e); J.ajouterAnalyse(p.id, []); }
+      n++;
+      if (n % 5 === 0 || n === aFaire.length) {
+        await J.enregistrer().catch((e) => console.warn("journal", e));
+        J.appliquer(); invalider(); comptes = null; majConfirmer();
+        if (!modeSelection && $("#visionneuse").hidden) rafraichir(true);
+      }
+    }
+    etatAnalyse(`${n} nouvelle${n > 1 ? "s" : ""} photo${n > 1 ? "s" : ""} analysée${n > 1 ? "s" : ""}.`);
+  } catch (e) {
+    console.warn("reconnaissance", e);
+    etatAnalyse("Reconnaissance indisponible : " + (e.message || e));
+  } finally { analyseEnCours = false; }
+}
+ecranConfirmer.installer({
+  apres: () => { J.appliquer(); invalider(); comptes = null; majConfirmer(); },
+  ouvrirPhoto: (id) => {
+    basculerOnglet("photos");
+    const i = liste.findIndex((p) => p.id === id);
+    if (i >= 0) ouvrir(i); else message("Cette photo est masquée par les filtres actuels.");
+  },
+});
+$("#reglage-analyse").addEventListener("change", (e) => {
+  try { localStorage.setItem("pf.analyse", e.target.value); } catch { /* rien */ }
+  analyseFond();
+});
 
 async function synchroniserDiscret() {
   $("#resume").classList.add("synchro");
@@ -514,7 +572,7 @@ $("#btn-effacer-filtres").addEventListener("click", () => {
 });
 
 // ------------------------------------------------------------------ menu
-$("#btn-menu").addEventListener("click", () => { majInfosMenu(); $("#menu").hidden = !$("#menu").hidden; });
+$("#btn-menu").addEventListener("click", () => { majInfosMenu(); $("#reglage-analyse").value = reglageAnalyse(); $("#menu").hidden = !$("#menu").hidden; });
 document.addEventListener("click", (e) => { if (!$("#menu").hidden && !e.target.closest("#menu, #btn-menu")) $("#menu").hidden = true; });
 $("#menu").addEventListener("click", async (e) => {
   const a = e.target.dataset.action;
@@ -539,8 +597,11 @@ function basculerOnglet(o) {
   $("#grille-conteneur").hidden = o !== "photos";
   $("#vue-personnes").hidden = o !== "personnes";
   $("#vue-evenements").hidden = o !== "evenements";
+  $("#vue-confirmer").hidden = o !== "confirmer";
   if (o === "personnes") vuePersonnes();
   if (o === "evenements") vueEvenements();
+  if (o === "confirmer") ecranConfirmer.afficher();
+  if (o !== "confirmer") { invalider(); rafraichir(true); majConfirmer(); }
   if (o === "photos") dessiner();
 }
 
@@ -609,7 +670,7 @@ async function ouvrir(i) {
   if (petite) img.src = petite;
   $("#vis-visages").replaceChildren();
   // visages
-  const vis = p.c >= 0 ? etat.visages.get(p.c) || [] : [];
+  const vis = typeof p.c === "string" || p.c >= 0 ? etat.visages.get(p.c) || [] : [];
   $("#vis-visages").replaceChildren(...vis.filter((v) => !v.doublon || v.nom).map((v) => {
     const nom = v.nom && !etat.speciaux.has(v.nom) ? v.nom : (!v.nom && v.auto && v.niveau >= (criteres.auto === "tous" ? 1 : 2) && criteres.auto !== "aucun" && !etat.speciaux.has(v.auto)) ? v.auto : null;
     const auto = !v.nom && nom;

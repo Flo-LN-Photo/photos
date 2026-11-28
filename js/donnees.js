@@ -39,7 +39,9 @@ export function cheminDossier(id) {
 // ------------------------------------------------------------------ construction en mémoire
 function photoDepuisBase(p, dossierIds, appareils) {
   return { id: p[0], dos: dossierIds[p[1]], nom: p[2], date: p[3] || "", dsrc: p[4], app: p[5] >= 0 ? appareils[p[5]] : null,
-    lat: p[6], lon: p[7], w: p[8], h: p[9], ty: p[10], taille: p[11], c: p[12], q: !!p[13] };
+    lat: p[6], lon: p[7], w: p[8], h: p[9], ty: p[10], taille: p[11], c: p[12], q: !!p[13],
+    // dans le catalogue TriPhotos (visages déjà traités) ; une base sans cette colonne est considérée entièrement traitée
+    cat: p[14] === undefined ? true : !!p[14] };
 }
 
 function photoDepuisOneDrive(it) {
@@ -53,7 +55,7 @@ function photoDepuisOneDrive(it) {
   const app = [ph.cameraMake, ph.cameraModel].filter(Boolean).join(" ") || null;
   const ty = it.video || (it.file?.mimeType || "").startsWith("video/") ? "v" : "i";
   return { id: it.id, dos: it.parentReference?.id, nom: it.name, date, dsrc, app, lat: loc.latitude ?? null, lon: loc.longitude ?? null,
-    w: im.width, h: im.height, ty, taille: it.size, c: -1, q: false };
+    w: im.width, h: im.height, ty, taille: it.size, c: -1, q: false, cat: false };
 }
 
 // Date servant au tri, aux mois et aux filtres : vide si elle n'est pas fiable (date du fichier, c'est-à-dire
@@ -66,7 +68,7 @@ function dateDeTri(p, limite) {
 function construire(brut) {
   const { base, vis, dos, ajouts, supprimes } = brut;
   const limite = new Date(Date.now() + 2 * 86400e3).toISOString().slice(0, 19);
-  etat.version = base.version; etat.racine = base.racine; etat.delta = brut.delta || base.delta;
+  etat.version = base.version; etat.cree = base.cree; etat.racine = base.racine; etat.delta = brut.delta || base.delta;
   etat.dossiers = new Map(Object.entries(dos.dossiers));
   for (const [id, d] of Object.entries(brut.dossiersMaj || {})) d ? etat.dossiers.set(id, d) : etat.dossiers.delete(id);
   memoChemin.clear();
@@ -78,7 +80,7 @@ function construire(brut) {
     if (sup.has(it.id)) continue;
     const ancien = parId.get(it.id);
     const n = photoDepuisOneDrive(it);
-    if (ancien) { n.c = ancien.c; if (ancien.dsrc === "e") { n.date = ancien.date; n.dsrc = "e"; } n.app ||= ancien.app; n.lat ??= ancien.lat; n.lon ??= ancien.lon; }
+    if (ancien) { n.c = ancien.c; n.cat = ancien.cat; if (ancien.dsrc === "e") { n.date = ancien.date; n.dsrc = "e"; } n.app ||= ancien.app; n.lat ??= ancien.lat; n.lon ??= ancien.lon; }
     parId.set(it.id, n);
   }
   etat.parId = parId;
@@ -87,9 +89,10 @@ function construire(brut) {
   etat.photos = [...parId.values()].sort((a, b) => (a.dt === b.dt ? (a.nom < b.nom ? -1 : 1) : !a.dt ? 1 : !b.dt ? -1 : a.dt < b.dt ? 1 : -1));
   etat.noms = vis.noms;
   etat.speciaux = new Set(vis.speciaux);
+  etat.naissances = vis.naissances || {};
   const V = new Map();
-  for (const v of vis.visages) {
-    const f = { id: v[0], c: v[1], b: [v[2], v[3], v[4], v[5]], nom: v[17] >= 0 ? vis.noms[v[17]] : null, manuel: v[18], valide: v[19],
+  for (const [k, v] of vis.visages.entries()) {
+    const f = { id: v[0], k, c: v[1], b: [v[2], v[3], v[4], v[5]], nom: v[17] >= 0 ? vis.noms[v[17]] : null, manuel: v[18], valide: v[19],
       auto: v[20] >= 0 ? vis.noms[v[20]] : null, proba: v[21], niveau: v[22], doublon: v[23] };
     if (!V.has(f.c)) V.set(f.c, []);
     V.get(f.c).push(f);
@@ -99,7 +102,10 @@ function construire(brut) {
   for (const classe of ["document", "capture"]) for (const id of brut.docs?.[classe] || []) etat.docs.set(id, classe);
   etat.majLe = brut.majLe || base.cree;
   etat._brut = brut;
+  for (const f of apresConstruction) f();
 }
+// à rappeler après chaque reconstruction (journaux de reconnaissance des nouvelles photos)
+export const apresConstruction = [];
 
 // ------------------------------------------------------------------ chargement
 export async function charger(progres = () => {}) {

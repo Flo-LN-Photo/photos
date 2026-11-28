@@ -46,7 +46,7 @@ export function deriver() {
     // une photo en quarantaine garde l'événement et la provenance de son dossier d'origine
     const origine = chemin.replace(/^Images\/_Quarantaine doublons(?=\/|$)/i, "Images");
     const cl = origine.toLowerCase() + "/";
-    const vis = p.c >= 0 ? etat.visages.get(p.c) || [] : [];
+    const vis = typeof p.c === "string" || p.c >= 0 ? etat.visages.get(p.c) || [] : [];   // "n:…" : nouvelle photo analysée
     const nomsF = new Set(), nomsSur = new Set(), nomsProb = new Set();
     for (const v of vis) {
       if (v.nom && !etat.speciaux.has(v.nom)) nomsF.add(v.nom);
