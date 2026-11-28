@@ -19,14 +19,26 @@ function lire() {
   try { return JSON.parse(localStorage.getItem(CLE)) || null; } catch { return null; }
 }
 function ecrire(j) {
-  try { localStorage.setItem(CLE, JSON.stringify(j)); } catch { /* stockage indisponible */ }
+  try { localStorage.setItem(CLE, JSON.stringify(j)); }
+  catch { throw new Error("Le navigateur refuse d'enregistrer la connexion (stockage du site désactivé ou navigation privée)."); }
+}
+
+// Erreurs de Microsoft les plus courantes, en français (le message d'origine reste dans la console).
+function traduire(code, description) {
+  console.warn("connexion Microsoft", code, description);
+  if (code === "access_denied" || code === "consent_required") return "Connexion annulée ou autorisation refusée : recommencez et acceptez l'accès à OneDrive.";
+  if (code === "invalid_grant" || code === "interaction_required") return "La session Microsoft a expiré : reconnectez-vous.";
+  if (code === "temporarily_unavailable" || code === "server_error") return "Microsoft ne répond pas pour le moment : réessayez dans quelques minutes.";
+  return "Connexion refusée par Microsoft" + (code ? ` (${code})` : "") + ".";
 }
 
 async function demanderJeton(params) {
   const corps = new URLSearchParams({ client_id: CONFIG.clientId, scope: PORTEE, ...params });
   const r = await fetch(AUTORITE + "/token", { method: "POST", body: corps });
-  const j = await r.json();
-  if (!r.ok) throw Object.assign(new Error(j.error_description || j.error || "connexion refusée"), { code: j.error });
+  const texte = await r.text();
+  let j = {};
+  try { j = JSON.parse(texte); } catch { /* page d'erreur HTML */ }
+  if (!r.ok || !j.access_token) throw Object.assign(new Error(traduire(j.error, j.error_description)), { code: j.error });
   const jetons = { acces: j.access_token, rafraichir: j.refresh_token, expire: Date.now() + (j.expires_in - 120) * 1000 };
   ecrire(jetons);
   return jetons;
@@ -41,7 +53,8 @@ export async function seConnecter() {
     client_id: CONFIG.clientId, response_type: "code", redirect_uri: redirection(), response_mode: "query",
     scope: PORTEE, code_challenge: defi, code_challenge_method: "S256", state: etat,
   });
-  location.assign(AUTORITE + "/authorize?" + p);
+  // replace : le retour arrière ne ramène pas sur la page de Microsoft
+  location.replace(AUTORITE + "/authorize?" + p);
 }
 
 // À appeler au démarrage : termine une connexion en cours (retour de Microsoft avec ?code=…).
@@ -49,7 +62,7 @@ export async function terminerConnexion() {
   const q = new URLSearchParams(location.search);
   if (!q.has("code") && !q.has("error")) return null;
   history.replaceState(null, "", redirection());
-  if (q.has("error")) throw new Error(q.get("error_description") || q.get("error"));
+  if (q.has("error")) throw new Error(traduire(q.get("error"), q.get("error_description")));
   const pkce = JSON.parse(sessionStorage.getItem("pf.pkce") || "null");
   sessionStorage.removeItem("pf.pkce");
   if (!pkce || pkce.etat !== q.get("state")) throw new Error("Réponse de connexion inattendue : recommencez.");
@@ -84,6 +97,12 @@ export function oublierAcces() {
   if (j) { j.expire = 0; ecrire(j); }
 }
 
-export function seDeconnecter() {
-  localStorage.removeItem(CLE);
+// Déconnexion complète de cet appareil : jetons et réglages locaux (pf.*), cache des modèles et des empreintes des
+// visages (donnée biométrique), puis fermeture de la session Microsoft du navigateur (sinon « Se connecter »
+// reconnecterait sans mot de passe). Microsoft renvoie ensuite sur l'accueil de l'application.
+export async function seDeconnecter() {
+  try { for (const k of Object.keys(localStorage)) if (k.startsWith("pf.")) localStorage.removeItem(k); } catch { /* rien */ }
+  try { sessionStorage.clear(); } catch { /* rien */ }
+  try { await caches.delete("pf-donnees-v1"); } catch { /* rien */ }
+  location.assign(AUTORITE + "/logout?post_logout_redirect_uri=" + encodeURIComponent(redirection()));
 }

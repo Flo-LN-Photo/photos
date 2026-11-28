@@ -36,6 +36,9 @@ export function cheminDossier(id) {
   return c;
 }
 
+// Dossier de quarantaine des doublons (tri du PC) : ses photos sont masquées par défaut.
+export const enQuarantaine = (chemin) => /^Images\/_Quarantaine doublons(?=\/|$)/i.test(chemin);
+
 // ------------------------------------------------------------------ construction en mémoire
 function photoDepuisBase(p, dossierIds, appareils) {
   return { id: p[0], dos: dossierIds[p[1]], nom: p[2], date: p[3] || "", dsrc: p[4], app: p[5] >= 0 ? appareils[p[5]] : null,
@@ -84,7 +87,12 @@ function construire(brut) {
     parId.set(it.id, n);
   }
   etat.parId = parId;
-  for (const p of parId.values()) p.dt = dateDeTri(p, limite);
+  for (const p of parId.values()) {
+    p.dt = dateDeTri(p, limite);
+    // quarantaine des doublons d'après le dossier actuel (une photo déplacée depuis l'export change d'état)
+    const ch = cheminDossier(p.dos);
+    if (!ch.startsWith("?")) p.q = enQuarantaine(ch);
+  }
   // du plus récent au plus ancien ; les dates inconnues à la fin
   etat.photos = [...parId.values()].sort((a, b) => (a.dt === b.dt ? (a.nom < b.nom ? -1 : 1) : !a.dt ? 1 : !b.dt ? -1 : a.dt < b.dt ? 1 : -1));
   etat.noms = vis.noms;
@@ -122,7 +130,13 @@ export async function charger(progres = () => {}) {
     }
   }
   if (!brut || (actuelle && actuelle.version !== brut.base.version) || (actuelle && actuelle.cree !== brut.base.cree)) {
-    brut = await telechargerBase(actuelle.version, progres);
+    try {
+      brut = await telechargerBase(actuelle.version, progres);
+    } catch (e) {
+      // export en cours d'envoi (fichiers d'exports différents) ou coupure : on garde la copie locale si elle existe
+      if (!brut) throw e;
+      console.warn("nouvelle base indisponible pour le moment, copie locale gardée", e);
+    }
   }
   // classement « administratif » (fichier facultatif, mis à jour indépendamment de la base)
   if (actuelle?.documents && brut.docsCree !== actuelle.documents) {
@@ -145,6 +159,11 @@ export async function telechargerBase(version, progres = () => {}) {
   progres("Téléchargement des visages…");
   const vis = (await lireJsonAppli(`base/${version}/visages.json.gz`, { gz: true })).donnees;
   const dos = (await lireJsonAppli(`base/${version}/dossiers.json.gz`, { gz: true })).donnees;
+  // les trois fichiers doivent venir du même export (sinon des noms s'afficheraient sur de mauvaises photos)
+  if (base.version !== version || vis.version !== version || dos.version !== version || vis.cree !== base.cree || (dos.cree && dos.cree !== base.cree)) {
+    throw Object.assign(new Error("Les données de l'outil sont en cours de mise à jour dans OneDrive. Réessayez dans quelques minutes."),
+      { type: "donnees-en-cours" });
+  }
   const brut = { base, vis, dos, ajouts: {}, supprimes: [], dossiersMaj: {}, delta: base.delta, majLe: base.cree };
   progres("Enregistrement sur l'appareil…");
   await cache.ecrire("brut", brut);
@@ -186,6 +205,8 @@ export async function synchroniser(progres = () => {}) {
   const brut = etat._brut;
   let url = brut.delta, n = 0, pages = 0, complet = false;
   const vus = new Set();
+  // photos retirées : un élément qui revient (restauré depuis la corbeille, remis dans Images) en ressort
+  const sup = new Set(brut.supprimes);
   for (;;) {
     let r;
     try { r = await graph(url); }
@@ -200,16 +221,17 @@ export async function synchroniser(progres = () => {}) {
       if (it.deleted) {
         if (brut.ajouts[it.id]) delete brut.ajouts[it.id];
         if (etat.dossiers.has(it.id)) brut.dossiersMaj[it.id] = null;
-        else brut.supprimes.push(it.id);
+        else sup.add(it.id);
         n++;
       } else if (it.folder) {
         if (it.id !== etat.racine) brut.dossiersMaj[it.id] = [it.name, it.parentReference?.id];
       } else if (it.file) {
         const mime = it.file.mimeType || "";
         if (!(it.image || it.video || it.photo || mime.startsWith("image/") || mime.startsWith("video/"))) continue;
+        const revenu = sup.delete(it.id);
         const connu = etat.parId.get(it.id);
-        // un élément connu revient dans le delta s'il a changé (déplacé, renommé, modifié)
-        if (!connu || connu.dos !== it.parentReference?.id || connu.nom !== it.name || connu.taille !== it.size) {
+        // un élément connu revient dans le delta s'il a changé (déplacé, renommé, modifié) ou s'il a été restauré
+        if (revenu || !connu || connu.dos !== it.parentReference?.id || connu.nom !== it.name || connu.taille !== it.size) {
           brut.ajouts[it.id] = it;
           n++;
         }
@@ -221,8 +243,9 @@ export async function synchroniser(progres = () => {}) {
     else { brut.delta = r["@odata.deltaLink"]; break; }
   }
   if (complet) {  // ce qui n'a pas été revu n'existe plus
-    for (const id of etat.parId.keys()) if (!vus.has(id)) brut.supprimes.push(id);
+    for (const id of etat.parId.keys()) if (!vus.has(id)) sup.add(id);
   }
+  brut.supprimes = [...sup];
   brut.majLe = new Date().toISOString().slice(0, 19);
   await cache.ecrire("brut", brut);
   construire(brut);

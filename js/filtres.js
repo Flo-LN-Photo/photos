@@ -6,8 +6,8 @@ import { dansZone } from "./carte.js";
 // Catégories du bandeau (décision du 2026-11-28) : chaque puce allumée montre ses photos, éteinte les
 // retire ; tout est allumé par défaut. Une photo est retirée dès qu'une de ses catégories est éteinte (une capture
 // reçue par WhatsApp disparaît si « WhatsApp » ou « Administratif » est éteint). « Autres » = aucune autre catégorie.
-// Les « Photo AC » sont à part (filtres avancés) : exclues par défaut.
-// zone : groupe touché sur la carte ({ zoom, cx, cy, nom }), null sinon.
+// Les photos « à part » (libellé et dossiers dans les réglages) sont dans les filtres avancés : exclues par défaut.
+// zone : groupe touché sur la carte ({ zoom, cles, nom }), null sinon.
 export const criteresVides = () => ({
   noms: [], debut: "", fin: "", exclus: [], ac: false, evenement: "", lieu: "", zone: null,
   visages: "tout", type: "tout", auto: "sur", quarantaine: false,
@@ -33,7 +33,8 @@ function eventDe(chemin, niveau2) {
 export function deriver() {
   if (derive && derive.photos === etat.photos && derive.lieuxCharges === lieuxCharges()) return derive;
   const R = etat.reglages;
-  const reWa = new RegExp(R.whatsapp, "i");
+  let reWa;   // motif des réglages : s'il est invalide, celui par défaut (sinon la grille resterait vide sans explication)
+  try { reWa = new RegExp(R.whatsapp, "i"); } catch { reWa = /(^|[^0-9A-Za-z])(IMG|VID)-\d{8}-WA\d+|^WhatsApp (Image|Video|Vidéo) /i; }
   // téléphone : motif du modèle d'appareil (ou nom exact, « exact »), éventuellement limité à une période
   // (même modèle chez deux personnes) et hors de certains dossiers (« sauf_dossiers »)
   const tels = Object.entries(R.telephones || {}).map(([qui, motifs]) => [qui, motifs.map((m) =>

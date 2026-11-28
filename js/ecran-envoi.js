@@ -2,8 +2,10 @@
 import * as E from "./envoi.js";
 
 const $ = (s) => document.querySelector(s);
-let src = null, bmp = null, etatEnvoi = E.etatInitial(), fichier = null, photo = null, jeton = 0, minuterie = null;
+const ESSAI = location.pathname.endsWith("essai.html");   // crochets de vérification : banc d'essai seulement
+let src = null, bmp = null, petit = null, etatEnvoi = E.etatInitial(), fichier = null, photo = null, jeton = 0, minuterie = null;
 let vue = { k: 1, ox: 0, oy: 0 };   // passage image -> aperçu
+const APERCU_MAX = 1600;   // l'aperçu (recadrage au doigt) est dessiné depuis une copie réduite : pas de saccades
 
 export const ouvert = () => !$("#envoi").hidden;
 
@@ -31,6 +33,9 @@ export async function ouvrirEnvoi(p) {
     }
     bmp = await createImageBitmap(src.blob, { imageOrientation: "from-image" });
     if (mon !== jeton) return;
+    const r = Math.min(1, APERCU_MAX / Math.max(bmp.width, bmp.height));
+    petit = r < 1 ? await createImageBitmap(bmp, { resizeWidth: Math.round(bmp.width * r), resizeHeight: Math.round(bmp.height * r), resizeQuality: "medium" }) : bmp;
+    if (mon !== jeton) return;
     apercu();
     await produire();
   } catch (e) {
@@ -42,8 +47,9 @@ export async function ouvrirEnvoi(p) {
 export function fermerEnvoi() {
   $("#envoi").hidden = true;
   jeton++;
+  if (petit && petit !== bmp) petit.close?.();
   bmp?.close?.();
-  bmp = null; src = null; fichier = null;
+  bmp = null; petit = null; src = null; fichier = null;
 }
 
 function etatTexte(t) { $("#envoi-info").textContent = t; }
@@ -69,17 +75,17 @@ async function produire() {
   const f = await E.preparer(src, bmp, etatEnvoi, photo.nom);
   if (mon !== jeton) return;
   fichier = f;
-  window.__envoi = { fichier: f, etat: { ...etatEnvoi } };   // pour les essais
+  if (ESSAI) window.__envoi = { fichier: f, etat: { ...etatEnvoi } };
   let dims = "";
   if (f.type === "image/jpeg") {
     const b = await createImageBitmap(f);
     dims = `${b.width} × ${b.height} px · `;
     b.close();
   }
-  const e = etatEnvoi;
-  const intact = !e.rot && !e.crop && !e.lum && e.taille === "origine" && !e.sansGps && src.original;
+  const intact = E.intact(src, etatEnvoi);
   etatTexte(`Prêt : ${dims}${f.size > 1e6 ? (f.size / 1e6).toFixed(1) + " Mo" : Math.round(f.size / 1e3) + " Ko"} · ${f.type === "image/jpeg" ? "JPEG" : f.type}`
-    + (intact ? " · fichier d'origine, avec ses informations (dont la position GPS)" : " · sans position GPS ni autres informations"));
+    + (intact ? " · fichier d'origine, avec ses informations (dont la position GPS) et son nom"
+      : etatEnvoi.sansGps ? " · sans position GPS ni autres informations, nom neutre" : " · réencodée, sans les informations de la photo"));
   boutons(true);
 }
 
@@ -96,7 +102,8 @@ function apercu() {
   cv.height = Math.round(H * k * dpr);
   vue = { k: k * dpr, W, H };
   const ctx = cv.getContext("2d");
-  const image = E.dessiner(bmp, { ...etatEnvoi, crop: null }, k * dpr);
+  const r = petit.width / bmp.width;   // copie réduite : mêmes proportions, coordonnées multipliées par r
+  const image = E.dessiner(petit, { ...etatEnvoi, crop: null }, (k * dpr) / r);
   ctx.drawImage(image, 0, 0);
   const c = etatEnvoi.crop;
   if (c) {
@@ -168,6 +175,9 @@ function fin() {
 }
 
 // ------------------------------------------------------------------ envoi de plusieurs photos (sélection)
+// Rien n'est téléchargé à l'ouverture : « Préparer » réduit les photos (depuis la miniature OneDrive de 2 048 px pour
+// les tailles réduites), puis « Envoyer » ouvre le partage. Avec « retirer le GPS », les vidéos sont laissées de côté :
+// elles partiraient avec leur position.
 const MAX_LOT = 50;
 let lot = { photos: [], fichiers: [], jeton: 0 };
 export const lotOuvert = () => !$("#envoi-lot").hidden;
@@ -176,37 +186,61 @@ export function ouvrirEnvoiLot(photos) {
   if (!lotOuvert()) history.pushState("panneau", "");
   $("#envoi-lot").hidden = false;
   lot.photos = photos.slice(0, MAX_LOT);
-  $("#envoi-lot-titre").textContent = `Envoyer ${lot.photos.length} ${lot.photos.length > 1 ? "photos" : "photo"}`;
-  preparerLot();
+  $("#envoi-lot-titre").textContent = `Envoyer ${lot.photos.length} ${lot.photos.length > 1 ? "éléments" : "élément"}`;
+  aPreparer();
 }
 export function fermerEnvoiLot() { $("#envoi-lot").hidden = true; lot.jeton++; lot.fichiers = []; }
 
-async function preparerLot() {
-  const mon = ++lot.jeton;
+function choixLot() {
   const taille = document.querySelector('input[name="envoi-lot-taille"]:checked')?.value || "1600";
   const sansGps = $("#envoi-lot-gps").checked;
+  const videos = lot.photos.filter((p) => p.ty === "v");
+  const gardees = sansGps ? lot.photos.filter((p) => p.ty !== "v") : lot.photos;
+  return { taille, sansGps, videos, gardees };
+}
+// Réglages changés : les fichiers sont à refaire.
+function aPreparer() {
+  lot.jeton++;
+  lot.fichiers = [];
+  const { taille, sansGps, videos, gardees } = choixLot();
+  const mobile = navigator.connection?.type === "cellular";
+  $("#envoi-lot-info").textContent = `${gardees.length} à envoyer`
+    + (sansGps && videos.length ? ` ; ${videos.length} vidéo${videos.length > 1 ? "s" : ""} laissée${videos.length > 1 ? "s" : ""} de côté (les vidéos gardent leur position GPS : décochez la case pour les envoyer quand même)` : "")
+    + (lot.photos.length >= MAX_LOT ? ` (limité à ${MAX_LOT} par envoi)` : "")
+    + `. Touchez « Préparer »${taille === "origine" ? " (originaux téléchargés : plusieurs Mo chacun)" : ""}.`
+    + (mobile ? " Attention : connexion mobile, les téléchargements comptent dans votre forfait." : "");
+  $("#btn-preparer-lot").disabled = !gardees.length;
+  $("#btn-preparer-lot").hidden = false;
+  $("#btn-envoyer-lot").disabled = $("#btn-telecharger-lot").disabled = true;
+}
+
+async function preparerLot() {
+  const mon = ++lot.jeton;
+  const { taille, sansGps, gardees } = choixLot();
   const info = $("#envoi-lot-info");
+  $("#btn-preparer-lot").disabled = true;
   $("#btn-envoyer-lot").disabled = $("#btn-telecharger-lot").disabled = true;
   const fichiers = [], echecs = [];
-  for (const [k, p] of lot.photos.entries()) {
-    info.textContent = `Préparation ${k + 1} / ${lot.photos.length}…`;
+  for (const [k, p] of gardees.entries()) {
+    info.textContent = `Préparation ${k + 1} / ${gardees.length}…`;
     try {
-      const s = await E.source(p);
+      // taille réduite : l'image est réencodée de toute façon, la miniature OneDrive de 2 048 px suffit
+      const s = await E.source(p, { reduite: taille !== "origine" });
       if (mon !== lot.jeton) return;
       if (p.ty === "v") { fichiers.push(new File([s.blob], p.nom, { type: s.blob.type || "video/mp4" })); continue; }
       const b = await createImageBitmap(s.blob, { imageOrientation: "from-image" });
-      fichiers.push(await E.preparer(s, b, { ...E.etatInitial(), taille, sansGps }, p.nom));
+      fichiers.push(await E.preparer(s, b, { ...E.etatInitial(), taille, sansGps }, p.nom, `photo-${String(k + 1).padStart(2, "0")}.jpg`));
       b.close();
     } catch (e) { echecs.push(p.nom); console.warn(e); }
     if (mon !== lot.jeton) return;
   }
   lot.fichiers = fichiers;
-  window.__envoiLot = fichiers;   // pour les essais
+  if (ESSAI) window.__envoiLot = fichiers;
   const total = fichiers.reduce((s, f) => s + f.size, 0);
   info.textContent = `Prêt : ${fichiers.length} ${fichiers.length > 1 ? "fichiers" : "fichier"}, ${(total / 1e6).toFixed(1)} Mo`
-    + (echecs.length ? ` ; impossible de préparer : ${echecs.join(", ")}` : "")
-    + (lot.photos.length >= MAX_LOT ? ` (limité à ${MAX_LOT} photos par envoi)` : "")
+    + (echecs.length ? ` ; impossible de préparer : ${echecs.length}` : "")
     + (fichiers.length > 30 ? " · WhatsApp n'accepte que 30 photos à la fois." : "");
+  $("#btn-preparer-lot").hidden = true;
   $("#btn-envoyer-lot").disabled = $("#btn-telecharger-lot").disabled = !fichiers.length;
 }
 
@@ -215,11 +249,12 @@ export function installer({ retour }) {
   $("#envoi-lot-tailles").replaceChildren(...E.TAILLES_ENVOI.map(([v, lib]) => {
     const l = document.createElement("label");
     const i = Object.assign(document.createElement("input"), { type: "radio", name: "envoi-lot-taille", value: v, checked: v === "1600" });
-    i.addEventListener("change", preparerLot);
+    i.addEventListener("change", aPreparer);
     l.append(i, " " + lib);
     return l;
   }));
-  $("#envoi-lot-gps").addEventListener("change", preparerLot);
+  $("#envoi-lot-gps").addEventListener("change", aPreparer);
+  $("#btn-preparer-lot").addEventListener("click", preparerLot);
   $("#btn-fermer-envoi-lot").addEventListener("click", retour);
   $("#btn-envoyer-lot").addEventListener("click", async () => {
     try {

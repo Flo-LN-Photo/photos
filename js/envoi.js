@@ -9,17 +9,21 @@ export const TAILLES_ENVOI = [["1024", "1 024 px"], ["1600", "1 600 px"], ["2048
 export const CADRES = [["libre", "Cadrage libre"], ["1:1", "Carré"], ["4:3", "4:3"], ["3:4", "3:4"], ["16:9", "16:9"], ["9:16", "9:16"]];
 
 // Fichier source : l'original s'il est lisible par le navigateur, sinon la grande miniature JPEG préparée par OneDrive.
-export async function source(p) {
+// reduite : la taille d'envoi ne dépasse pas 2 048 px (envoi de plusieurs photos) : la miniature OneDrive de 2 048 px
+// suffit, sans télécharger l'original (plusieurs Mo par photo).
+export async function source(p, { reduite = false } = {}) {
   const ext = (p.nom.split(".").pop() || "").toLowerCase();
-  if (p.ty === "v" || (DECODABLES.includes(ext) && (p.taille || 0) <= 40e6)) {
+  if (p.ty === "v" || (!reduite && DECODABLES.includes(ext) && (p.taille || 0) <= 40e6)) {
     const it = await graph(`/me/drive/items/${p.id}?select=id,file,@microsoft.graph.downloadUrl`);
     const r = await fetch(it["@microsoft.graph.downloadUrl"]);
     if (!r.ok) throw new Error(`téléchargement impossible (${r.status})`);
     return { blob: await r.blob(), original: true };
   }
-  const url = await mini.adresse(p.id, "c4096x4096");
+  const taille = reduite ? "c2048x2048" : "c4096x4096";
+  const url = await mini.adresse(p.id, taille);
   if (!url) throw new Error("pas de version JPEG disponible pour ce fichier");
   const r = await fetch(url);
+  if (!r.ok) throw new Error(`téléchargement impossible (${r.status})`);
   return { blob: await r.blob(), original: false };
 }
 
@@ -44,17 +48,20 @@ export function dessiner(bmp, e, k = 1) {
   return cv;
 }
 
-// Fichier à envoyer selon les réglages. Sans retouche, à la taille d'origine et sans retrait du GPS : l'original tel quel.
-export async function preparer(src, bmp, e, nom) {
-  const intact = !e.rot && !e.crop && !e.lum && e.taille === "origine" && !e.sansGps && src.original;
-  if (intact) return new File([src.blob], nom, { type: src.blob.type || "application/octet-stream" });
+// Fichier gardé tel quel : sans retouche, à la taille d'origine, sans retrait du GPS, original disponible.
+export const intact = (src, e) => !e.rot && !e.crop && !e.lum && e.taille === "origine" && !e.sansGps && src.original;
+
+// Fichier à envoyer selon les réglages. Intact : l'original avec son nom. Sinon, JPEG réencodé sans métadonnées ;
+// avec « retirer le GPS », le nom de fichier aussi devient neutre (il peut contenir une date, un lieu, un nom).
+export async function preparer(src, bmp, e, nom, nomNeutre = "photo.jpg") {
+  if (intact(src, e)) return new File([src.blob], nom, { type: src.blob.type || "application/octet-stream" });
   const [W, H] = dimsTournees(bmp, e.rot);
   const c = e.crop || { w: W, h: H };
   const max = e.taille === "origine" ? Infinity : +e.taille;
   const k = Math.min(1, max / Math.max(c.w, c.h));
   const cv = dessiner(bmp, e, k);
   const blob = await cv.convertToBlob({ type: "image/jpeg", quality: 0.9 });   // réencodé : sans métadonnées (GPS compris)
-  return new File([blob], nom.replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" });
+  return new File([blob], e.sansGps ? nomNeutre : nom.replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" });
 }
 
 // Cadre centré le plus grand possible au format demandé (rapport largeur / hauteur).

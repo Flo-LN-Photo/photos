@@ -16,8 +16,9 @@ const el = (tag, attrs = {}, ...enfants) => {
 };
 const pct = (s) => Math.round(s * 100) / 100;
 
-let apres = () => {}, ouvrirPhoto = () => {};
-export function installer(options) { ({ apres, ouvrirPhoto } = options); }
+let apres = () => {}, ouvrirPhoto = () => {}, annoncer = () => {}, confirmer = async () => true;
+export function installer(options) { ({ apres, ouvrirPhoto, annoncer, confirmer } = options); }
+const LIBELLES = { __inconnu__: "Inconnu", __ignore__: "Pas un visage" };
 
 export function nombre() { return J.aConfirmer().length; }
 
@@ -33,7 +34,7 @@ function vignette(id, b) {
       cv.getContext("2d").drawImage(img, cx - s / 2, cy - s / 2, s, s, 0, 0, 120, 120);
     };
     img.src = u;
-  });
+  }).catch(() => { /* vignette indisponible : la carte reste utilisable */ });
   return cv;
 }
 
@@ -44,31 +45,49 @@ function nomsConnus() {
 }
 
 async function decider(item, nom, carte) {
-  J.decider(item.id + "#" + item.k, nom);
+  const cle = item.id + "#" + item.k;
+  J.decider(cle, nom);
   carte.remove();
   apres();
+  annoncer(`${LIBELLES[nom] || "Nommé : " + nom}.`, async () => {
+    J.decider(cle, null);   // annulation : le visage revient dans la liste, sur tous les appareils
+    apres();
+    afficher();
+    try { await J.enregistrer(); } catch (e) { console.warn("journal", e); }
+  });
   try { await J.enregistrer(); } catch (e) { console.warn("journal", e); }
+}
+
+// « Autre nom… » : validé par le bouton OK ou la touche Entrée ; un nom inconnu demande confirmation (faute de frappe).
+async function autreNom(item, champ, carte, connus) {
+  const nom = champ.value.trim().replace(/\s+/g, " ");
+  if (!nom) return;
+  const existant = connus.find((n) => n.localeCompare(nom, "fr", { sensitivity: "base" }) === 0);
+  if (!existant && !(await confirmer({ titre: `Nouvelle personne « ${nom} » ?`, bouton: "Créer", danger: false,
+    texte: "Ce nom n'existe pas encore dans le catalogue. Vérifiez l'orthographe : une faute créerait une autre personne." }))) return;
+  decider(item, existant || nom, carte);
 }
 
 export function afficher() {
   const zone = $("#vue-confirmer");
   const items = J.aConfirmer();
-  const liste = el("datalist", { id: "noms-connus" }, ...nomsConnus().map((n) => el("option", { value: n })));
+  const connus = nomsConnus();
+  const liste = el("datalist", { id: "noms-connus" }, ...connus.map((n) => el("option", { value: n })));
   zone.replaceChildren(liste,
     el("p", { class: "petit marge" }, items.length
       ? `${items.length} visage${items.length > 1 ? "s" : ""} des nouvelles photos à confirmer. Les visages reconnus avec certitude sont déjà nommés ; ceux-ci restent à décider.`
       : "Rien à confirmer pour le moment. Les nouvelles photos sont analysées automatiquement."),
     el("div", { class: "cartes-confirmer" }, ...items.slice(0, 200).map((it) => {
       const carte = el("div", { class: "carte-confirmer" });
-      const autre = el("input", { type: "text", list: "noms-connus", placeholder: "Autre nom…", "aria-label": "Autre nom" });
-      autre.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && autre.value.trim()) decider(it, autre.value.trim(), carte); });
+      const autre = el("input", { type: "text", list: "noms-connus", placeholder: "Autre nom…", "aria-label": "Autre nom", enterkeyhint: "done" });
+      autre.addEventListener("keydown", (ev) => { if (ev.key === "Enter") autreNom(it, autre, carte, connus); });
       const v = it.v;
       carte.append(
         el("button", { class: "carte-photo", title: "Voir la photo", onclick: () => ouvrirPhoto(it.id) }, vignette(it.id, v.b)),
         el("div", { class: "carte-choix" },
           ...(v.top || []).map(([n, s], i) => el("button", { class: i === 0 && v.niveau === "confirmer" ? "principal" : "", onclick: () => decider(it, n, carte) },
             `${n} `, el("small", {}, String(pct(s)).replace(".", ",")))),
-          autre,
+          el("div", { class: "ligne-outils" }, autre, el("button", { onclick: () => autreNom(it, autre, carte, connus) }, "OK")),
           el("div", { class: "ligne-outils" },
             el("button", { onclick: () => decider(it, "__inconnu__", carte) }, "Inconnu"),
             el("button", { onclick: () => decider(it, "__ignore__", carte) }, "Pas un visage"))));

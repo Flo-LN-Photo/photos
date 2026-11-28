@@ -4,7 +4,7 @@
 //  - YuNet + ArcFace w600k_r50 (onnxruntime-web, dans un fil séparé pour ne pas figer l'affichage) ;
 //  - score d'une personne = moyenne de ses 3 meilleures ressemblances ; enfants comparés à leurs photos du même âge ;
 //  - « sûr » au-dessus du seuil de la personne (calibré sur les validations), « à confirmer » à partir de 0,45.
-import { lireFichierAppli, lireJsonAppli } from "./graph.js";
+import { graph, lireFichierAppli, lireJsonAppli } from "./graph.js";
 import { etat } from "./donnees.js";
 import * as V from "./visages.js";
 import { miniature640 } from "./reduction.js";
@@ -14,29 +14,41 @@ import { depuisFloat16 } from "./visages.js";
 let ort = null, yunet = null, arcface = null, refs = null, seuils = null;
 
 // ------------------------------------------------------------------ fichiers volumineux, gardés sur l'appareil
+// Cache « pf-donnees-v1 », clé = chemin + version (eTag du fichier dans OneDrive, ou date de la base pour les
+// empreintes) : un fichier remplacé dans OneDrive est repris. Écrit en flux (pas de double copie en mémoire), taille
+// contrôlée, anciennes versions effacées. Effacé à la déconnexion (empreintes des visages).
+export const CACHE_DONNEES = "pf-donnees-v1";
 async function fichierGarde(chemin, progres, version = "") {
-  const cache = await caches.open("pf-donnees-v1");
-  const cle = new Request(location.origin + "/__pf/" + chemin + (version ? "?v=" + encodeURIComponent(version) : ""));
-  const deja = await cache.match(cle);
-  if (deja) return new Uint8Array(await deja.arrayBuffer());
-  const { reponse, taille } = await lireFichierAppli(chemin);
-  const lecteur = reponse.body.getReader(), morceaux = [];
-  let recu = 0;
-  for (;;) {
-    const { done, value } = await lecteur.read();
-    if (done) break;
-    morceaux.push(value); recu += value.length;
-    progres?.(recu, taille);
+  const cache = await caches.open(CACHE_DONNEES);
+  const base = location.origin + "/__pf/" + chemin;
+  const versions = (await cache.keys()).filter((r) => r.url === base || r.url.startsWith(base + "?v="));
+  if (!version) {
+    try { version = (await graph(`/me/drive/special/approot:/${encodeURI(chemin)}?select=eTag,size`)).eTag; }
+    catch (e) {   // hors ligne : la dernière version gardée fait l'affaire
+      const vieux = versions[0] && (await cache.match(versions[0]));
+      if (vieux) return new Uint8Array(await vieux.arrayBuffer());
+      throw e;
+    }
   }
-  const tout = new Uint8Array(recu);
-  let o = 0;
-  for (const m of morceaux) { tout.set(m, o); o += m.length; }
-  await cache.put(cle, new Response(tout));
-  return tout;
+  const cle = new Request(base + "?v=" + encodeURIComponent(version));
+  let deja = await cache.match(cle);
+  const ancienne = versions.find((r) => r.url === base);   // version gardée avant le 2026-11-28, sans numéro : reprise telle quelle
+  if (!deja && ancienne && !chemin.startsWith("base/")) { await cache.put(cle, await cache.match(ancienne)); deja = await cache.match(cle); }
+  if (!deja) {
+    const { reponse, taille } = await lireFichierAppli(chemin);
+    let recu = 0;
+    const compteur = new TransformStream({ transform(m, c) { recu += m.length; progres?.(recu, taille); c.enqueue(m); } });
+    await cache.put(cle, new Response(reponse.body.pipeThrough(compteur)));
+    if (taille && recu !== taille) { await cache.delete(cle); throw new Error(`Téléchargement incomplet (${chemin}) : réessayez plus tard.`); }
+    deja = await cache.match(cle);
+  }
+  for (const r of versions) if (r.url !== cle.url) await cache.delete(r);
+  return new Uint8Array(await deja.arrayBuffer());
 }
 
 export async function preparer(progres = () => {}) {
   if (arcface) return;
+  try { await navigator.storage?.persist?.(); } catch { /* le navigateur décide */ }   // évite l'éviction des 210 Mo
   ort = await import("../ort/ort.wasm.min.mjs");
   ort.env.wasm.wasmPaths = new URL("../ort/", import.meta.url).href;
   ort.env.wasm.numThreads = 1;
@@ -139,13 +151,23 @@ export async function analyser(p) {
   const W = img.width, H = img.height;
   const visages = await V.reconnaitre(img, executer);
   const annee = enAnnees(p.dt);
-  return visages.map((v) => ({
+  const res = visages.map((v) => ({
     b: [v.x / W, v.y / H, v.w / W, v.h / H].map((x) => Math.round(x * 1e4) / 1e4),
     r: v.reperes.flat().map((x, k) => Math.round((x / (k % 2 ? H : W)) * 1e4) / 1e4),
     s: Math.round(v.score * 1000) / 1000,
     e: enBase64(v.empreinte),
+    taille: Math.min(v.w, v.h),
     ...decider(classer(v.empreinte, annee), Math.min(v.w, v.h)),
   }));
+  // une personne n'apparaît qu'une fois par photo : si deux visages reçoivent le même nom « sûr », seul le plus
+  // ressemblant le garde ; l'autre est à confirmer (ou laissé de côté s'il est trop petit pour la file)
+  const parNom = new Map();
+  for (const v of res.filter((x) => x.niveau === "sur").sort((a, b) => b.score - a.score)) {
+    if (!parNom.has(v.auto)) { parNom.set(v.auto, v); continue; }
+    v.niveau = v.taille >= seuils.taille_min ? "confirmer" : "inconnu";
+  }
+  for (const v of res) delete v.taille;
+  return res;
 }
 
 export const pret = () => !!arcface;
