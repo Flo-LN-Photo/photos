@@ -1,0 +1,12 @@
+Leaflet 1.9.4 — bibliothèque de cartes (onglet « Carte »), licence BSD-2-Clause (voir LICENSE.txt).
+
+Origine : paquet officiel du registre npm, https://registry.npmjs.org/leaflet/-/leaflet-1.9.4.tgz
+Téléchargé le 2026-11-28, liste soumise au préalable. Archive de 869 361 octets dont les empreintes publiées par
+le registre ont été vérifiées :
+  SHA-512 (integrity) nxS1ynzJOmOlHp+iL3FyWqK89GtNL8U8rvlMOsQdTTssxZwCXh8N2NB3GDQOL+YR3XnWyZAxwQixURb+FA74PA==
+  SHA-1 (shasum)      23fae724e282fa25745aff82ca4d394748db7d8d
+Seuls trois fichiers de l'archive sont gardés, sans modification (package/dist/leaflet.js, package/dist/leaflet.css,
+package/LICENSE). Empreintes SHA-256, contrôlées par scripts\publier.py avant chaque publication :
+  leaflet.js  DB49D009C841F5CA34A888C96511AE936FD9F5533E90D8B2C4D57596F4E5641A
+  leaflet.css  A7837102824184820DFA198D1EBCD109FF6D0FF9A2672A074B9A1B4D147D04C6
+  LICENSE.txt  53E8DC25862014E4324741CA18FBE3611E11D42EF69F59F86EA8C5389647D4CB
