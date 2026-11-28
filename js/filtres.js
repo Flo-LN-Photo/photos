@@ -1,13 +1,15 @@
 // Propriétés calculées des photos (noms, sources, événement, lieu) et filtrage.
 import { etat, cheminDossier } from "./donnees.js";
 import { lieuDe, lieuxCharges } from "./lieux.js";
+import { dansZone } from "./carte.js";
 
 // Catégories du bandeau (décision du 2026-11-28) : chaque puce allumée montre ses photos, éteinte les
 // retire ; tout est allumé par défaut. Une photo est retirée dès qu'une de ses catégories est éteinte (une capture
 // reçue par WhatsApp disparaît si « WhatsApp » ou « Administratif » est éteint). « Autres » = aucune autre catégorie.
 // Les « Photo AC » sont à part (filtres avancés) : exclues par défaut.
+// zone : groupe touché sur la carte ({ zoom, cx, cy, nom }), null sinon.
 export const criteresVides = () => ({
-  noms: [], debut: "", fin: "", exclus: [], ac: false, evenement: "", lieu: "",
+  noms: [], debut: "", fin: "", exclus: [], ac: false, evenement: "", lieu: "", zone: null,
   visages: "tout", type: "tout", auto: "sur", quarantaine: false,
 });
 export const categories = (R) => [...Object.keys(R.telephones || {}).map((qui) => "tel:" + qui), "wa", "admin", "autres"];
@@ -110,6 +112,7 @@ export function filtrer(c) {
     if (exclus.size && pr.cats.some((k) => exclus.has(k))) continue;
     if (c.evenement && pr.ev !== c.evenement) continue;
     if (c.lieu && (c.lieu.startsWith("p:") ? pr.pays !== c.lieu.slice(2) : pr.lieu !== c.lieu)) continue;
+    if (c.zone && !dansZone(p, c.zone)) continue;
     if (c.visages === "avec" && !pr.nVis) continue;
     if (c.visages === "sans" && pr.nVis) continue;
     if (c.noms.length) {

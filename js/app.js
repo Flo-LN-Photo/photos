@@ -12,6 +12,7 @@ import * as envoi from "./ecran-envoi.js";
 import * as J from "./journal.js";
 import * as R from "./reconnaissance.js";
 import * as ecranConfirmer from "./ecran-confirmer.js";
+import * as carteVue from "./carte.js";
 import { apresConstruction } from "./donnees.js";
 
 const $ = (s) => document.querySelector(s);
@@ -370,7 +371,22 @@ function rafraichir(garderPosition = false) {
   majPuces();
   majBandeau();
   if (!$("#filtres").hidden) $("#compte-filtres").textContent = `${nf.format(liste.length)} ${liste.length > 1 ? "photos" : "photo"}`;
+  if (!$("#vue-carte").hidden) afficherCarte(false);
 }
+
+// ------------------------------------------------------------------ carte
+// La carte montre les photos filtrées (bandeau et filtres avancés), sans tenir compte de la zone déjà choisie sur elle.
+function afficherCarte(ouverture) {
+  carteVue.afficher($("#vue-carte"), criteres.zone ? filtrer({ ...criteres, zone: null }) : liste, ouverture);
+}
+carteVue.installer({
+  ouvrirZone: (z) => {
+    const L = deriver().props.get(z.rep)?.lieuInfo;
+    criteres.zone = { zoom: z.zoom, cles: z.cles, nom: L ? "autour " + de(L.nom) : "zone de la carte" };
+    rafraichir();
+    basculerOnglet("photos");
+  },
+});
 // Plusieurs changements rapprochés (case cochée, liste déroulante…) : un seul recalcul par image affichée.
 let rafraichirPrevu = false;
 function rafraichirBientot() {
@@ -478,8 +494,11 @@ function descriptionCategorie(k) {
 
 function majPuces() {
   const zone = $("#puces");
+  const z = criteres.zone;
   zone.replaceChildren(...criteres.noms.map((n) => el("span", { class: "puce" }, court(n),
-    el("button", { "aria-label": "Retirer " + n, onclick: () => { criteres.noms = criteres.noms.filter((x) => x !== n); rafraichir(); } }, "✕"))));
+    el("button", { "aria-label": "Retirer " + n, onclick: () => { criteres.noms = criteres.noms.filter((x) => x !== n); rafraichir(); } }, "✕"))),
+    ...(z ? [el("span", { class: "puce puce-zone", title: "Photos du groupe touché sur la carte" }, "Carte : " + z.nom,
+      el("button", { "aria-label": "Retirer la zone de la carte", onclick: () => { criteres.zone = null; rafraichir(); } }, "✕"))] : []));
   $("#champ-nom").placeholder = criteres.noms.length ? "et…" : "Rechercher un nom…";
 }
 
@@ -601,11 +620,13 @@ function basculerOnglet(o) {
   $("#vue-personnes").hidden = o !== "personnes";
   $("#vue-evenements").hidden = o !== "evenements";
   $("#vue-confirmer").hidden = o !== "confirmer";
+  $("#vue-carte").hidden = o !== "carte";
   if (o === "personnes") vuePersonnes();
   if (o === "evenements") vueEvenements();
   if (o === "confirmer") ecranConfirmer.afficher();
   if (o !== "confirmer") { invalider(); rafraichir(true); majConfirmer(); }
   if (o === "photos") dessiner();
+  if (o === "carte") afficherCarte(true);
 }
 
 function vuePersonnes() {

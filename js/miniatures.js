@@ -16,23 +16,29 @@ export function definirTaille(pxCss) {
   tailleGrille = `c${n}x${n}_crop`;
 }
 
-const cleDe = (id) => tailleGrille + "|" + id;
+const cleDe = (id, taille = tailleGrille) => taille + "|" + id;
 
 export function connue(id) { return urls.get(cleDe(id)); }
 
-export function demander(id, rappel) {
-  const cle = cleDe(id);
+// taille : celle de la grille par défaut ; une autre pour la carte (vignettes des groupes)
+export function demander(id, rappel, taille) {
+  const cle = cleDe(id, taille);
   if (urls.has(cle)) { rappel(urls.get(cle)); return; }
   if (!attente.has(cle)) { attente.set(cle, []); file.push(cle); }
   attente.get(cle).push(rappel);
   pomper();
 }
 
-// Ne garder en file que ce qui est encore visible (défilement rapide, changement de taille).
+// Vignettes des groupes de la carte.
+export const TAILLE_CARTE = "c120x120_crop";
+
+// Ne garder en file que ce qui est encore visible (défilement rapide, changement de taille). Seules les vignettes de la
+// grille sont concernées : celles de la carte restent demandées.
 export function garderSeulement(ids) {
-  const garder = new Set(ids.map(cleDe));
-  const retires = file.filter((c) => !garder.has(c));
-  file = file.filter((c) => garder.has(c));
+  const garder = new Set(ids.map((id) => cleDe(id)));
+  const aRetirer = (c) => !c.startsWith(TAILLE_CARTE + "|") && !garder.has(c);
+  const retires = file.filter(aRetirer);
+  file = file.filter((c) => !aRetirer(c));
   for (const c of retires) attente.delete(c);   // redemandées si elles redeviennent visibles
 }
 
