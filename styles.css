@@ -105,6 +105,20 @@ select { width: 100%; }
 .nav { position: absolute; top: 50%; transform: translateY(-50%); background: rgba(0,0,0,.35); color: #fff; border: 0; font-size: 28px; padding: 6px 12px; }
 #vis-prec { left: 6px; } #vis-suiv { right: 6px; }
 @media (pointer: coarse) { .nav { display: none; } }
+/* à confirmer */
+.pastille { display: inline-grid; place-items: center; min-width: 18px; height: 18px; border-radius: 9px; background: var(--accent);
+  color: var(--accent-texte); font-size: 11px; padding: 0 4px; }
+.pastille:empty { display: none; }
+.cartes-confirmer { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; padding: 0 12px 16px; }
+.carte-confirmer { display: flex; gap: 10px; background: var(--surface); border: 1px solid var(--trait); border-radius: 12px; padding: 8px; }
+.carte-photo { padding: 0; border: 0; background: none; flex: none; }
+.visage-a-confirmer { width: 96px; height: 96px; border-radius: 10px; background: var(--trait); display: block; }
+.carte-choix { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.carte-choix button { text-align: left; padding: 6px 10px; }
+.carte-choix small { color: var(--doux); }
+.carte-choix input { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--trait); background: var(--fond); color: inherit; }
+.reglage-menu { display: flex; flex-direction: column; gap: 4px; margin: 6px 12px; }
+#etat-analyse:empty { display: none; }
 /* sélection dans la mosaïque */
 #barre-selection { display: flex; align-items: center; gap: 8px; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top)); background: var(--puce); }
 #nb-selection { flex: 1; font-weight: 600; }

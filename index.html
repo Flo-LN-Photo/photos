@@ -63,9 +63,11 @@
     <button data-onglet="photos" class="actif">Photos</button>
     <button data-onglet="personnes">Personnes</button>
     <button data-onglet="evenements">Événements</button>
+    <button data-onglet="confirmer" id="onglet-confirmer" hidden>À confirmer <span id="nb-confirmer" class="pastille"></span></button>
   </nav>
   <section id="vue-personnes" class="vue" hidden></section>
   <section id="vue-evenements" class="vue" hidden></section>
+  <section id="vue-confirmer" class="vue" hidden></section>
 </div>
 
 <aside id="filtres" hidden>
@@ -78,6 +80,14 @@
   <button data-action="synchroniser">Synchroniser maintenant</button>
   <button data-action="recharger-base">Recharger les données</button>
   <button data-action="deconnexion">Se déconnecter</button>
+  <label class="petit reglage-menu">Analyse des nouvelles photos
+    <select id="reglage-analyse">
+      <option value="wifi">En Wi-Fi seulement</option>
+      <option value="toujours">Toujours</option>
+      <option value="jamais">Jamais sur cet appareil</option>
+    </select>
+  </label>
+  <p class="petit" id="etat-analyse"></p>
   <p class="petit" id="infos-menu"></p>
 </div>
 
