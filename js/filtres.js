@@ -2,11 +2,15 @@
 import { etat, cheminDossier } from "./donnees.js";
 import { lieuDe, lieuxCharges } from "./lieux.js";
 
-// Par défaut (demande du 2026-11-28), les photos « à part » sont masquées.
+// Catégories du bandeau (décision du 2026-11-28) : chaque puce allumée montre ses photos, éteinte les
+// retire ; tout est allumé par défaut. Une photo est retirée dès qu'une de ses catégories est éteinte (une capture
+// reçue par WhatsApp disparaît si « WhatsApp » ou « Administratif » est éteint). « Autres » = aucune autre catégorie.
+// Les « Photo AC » sont à part (filtres avancés) : exclues par défaut.
 export const criteresVides = () => ({
-  noms: [], debut: "", fin: "", sources: [], ac: "masquer", admin: "tout", evenement: "", lieu: "",
+  noms: [], debut: "", fin: "", exclus: [], ac: false, evenement: "", lieu: "",
   visages: "tout", type: "tout", auto: "sur", quarantaine: false,
 });
+export const categories = (R) => [...Object.keys(R.telephones || {}).map((qui) => "tel:" + qui), "wa", "admin", "autres"];
 
 // Photos « administratives » (documents, papiers, captures d'écran) : classement calculé sur le PC pour les photos
 // du catalogue (fichier documents.json.gz) ; pour les nouvelles photos, seulement les captures d'écran nommées comme telles.
@@ -69,7 +73,9 @@ export function deriver() {
       pays.set(L.pays, (pays.get(L.pays) || 0) + 1);
     }
     const admin = etat.docs.get(p.id) || (RE_CAPTURE.test(p.nom) ? "capture" : "");
-    props.set(p.id, { chemin, nomsF, nomsSur, nomsProb, tel, ac, ev, wa, admin, lieu, pays: L ? L.pays : "", lieuInfo: L, nVis: vis.length });
+    const cats = [tel && "tel:" + tel, wa && "wa", admin && "admin"].filter(Boolean);
+    if (!cats.length) cats.push("autres");
+    props.set(p.id, { chemin, nomsF, nomsSur, nomsProb, tel, ac, ev, wa, admin, cats, lieu, pays: L ? L.pays : "", lieuInfo: L, nVis: vis.length });
     if (!p.q) {
       const E = evenements.get(ev) || { n: 0, debut: "", fin: "" };
       E.n++;
@@ -91,7 +97,7 @@ export function nomsDe(pr, auto) {
 
 export function filtrer(c) {
   const d = deriver();
-  const sources = new Set(c.sources);
+  const exclus = new Set(c.exclus);
   const sortie = [];
   for (const p of etat.photos) {
     if (p.q && !c.quarantaine) continue;
@@ -100,21 +106,12 @@ export function filtrer(c) {
     if (c.fin && (!p.dt || p.dt.slice(0, 7) > c.fin)) continue;
     if (c.type === "photo" && p.ty !== "i") continue;
     if (c.type === "video" && p.ty !== "v") continue;
-    if (c.ac === "masquer" && pr.ac) continue;
-    if (c.ac === "seul" && !pr.ac) continue;
-    if (c.admin === "masquer" && pr.admin) continue;
-    if (c.admin === "seul" && !pr.admin) continue;
+    if (!c.ac && pr.ac) continue;
+    if (exclus.size && pr.cats.some((k) => exclus.has(k))) continue;
     if (c.evenement && pr.ev !== c.evenement) continue;
     if (c.lieu && (c.lieu.startsWith("p:") ? pr.pays !== c.lieu.slice(2) : pr.lieu !== c.lieu)) continue;
     if (c.visages === "avec" && !pr.nVis) continue;
     if (c.visages === "sans" && pr.nVis) continue;
-    if (sources.size) {
-      let ok = false;
-      if (sources.has("wa") && pr.wa) ok = true;
-      for (const s of sources) if (s.startsWith("tel:") && pr.tel === s.slice(4)) ok = true;
-      if (sources.has("autres") && !pr.wa && !pr.tel) ok = true;
-      if (!ok) continue;
-    }
     if (c.noms.length) {
       const n = nomsDe(pr, c.auto);
       if (!c.noms.every((x) => n.has(x))) continue;

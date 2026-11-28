@@ -77,10 +77,12 @@ export async function enregistrer() {
 }
 
 // Reporte les visages et décisions des journaux dans l'état affiché (recherche par nom, filtres, visionneuse).
+// Une photo entrée depuis dans le catalogue (nouvel export après un passage de TriPhotos) garde les visages du
+// catalogue : son entrée de journal est ignorée.
 export function appliquer() {
   for (const [id, a] of Object.entries(fusion.photos)) {
     const p = etat.parId.get(id);
-    if (!p) continue;
+    if (!p || p.cat) continue;
     const c = "n:" + id;
     p.c = c;
     etat.visages.set(c, a.visages.map((v, k) => {
@@ -96,7 +98,8 @@ export function appliquer() {
 export function aConfirmer() {
   const out = [];
   for (const [id, a] of Object.entries(fusion.photos)) {
-    if (!etat.parId.has(id)) continue;
+    const p = etat.parId.get(id);
+    if (!p || p.cat) continue;
     a.visages.forEach((v, k) => {
       if ((v.niveau === "confirmer" || v.niveau === "a_nommer") && !fusion.decisions[id + "#" + k]) out.push({ id, k, v });
     });

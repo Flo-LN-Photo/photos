@@ -3,7 +3,7 @@ import * as auth from "./auth.js";
 import { CONFIG } from "./config.js";
 import { etat, charger, synchroniser, telechargerBase, retirer, remettre } from "./donnees.js";
 import { mettreALaCorbeille, restaurer } from "./suppression.js";
-import { deriver, filtrer, criteresVides, comptesPersonnes, nomsDe, invalider } from "./filtres.js";
+import { deriver, filtrer, criteresVides, categories, comptesPersonnes, nomsDe, invalider } from "./filtres.js";
 import * as mini from "./miniatures.js";
 import { graph } from "./graph.js";
 import * as cache from "./stockage.js";
@@ -385,12 +385,13 @@ const anneeEntiere = (c) => c.debut && c.fin && c.debut.slice(0, 4) === c.fin.sl
 function nbFiltres() {
   const c = criteres, v = criteresVides();
   return ["evenement", "lieu", "visages", "type"].filter((k) => c[k] !== v[k]).length
-    + (c.sources.includes("autres") ? 1 : 0) + (c.quarantaine ? 1 : 0) + (c.auto !== v.auto ? 1 : 0)
+    + (c.ac ? 1 : 0) + (c.quarantaine ? 1 : 0) + (c.auto !== v.auto ? 1 : 0)
     + ((c.debut || c.fin) && !anneeEntiere(c) ? 1 : 0);
 }
 
 // ------------------------------------------------------------------ bandeau des filtres principaux
-// Nom (champ de recherche), année, téléphones, photos AC, administratif, taille des vignettes : effet immédiat.
+// Année, puis une puce par catégorie (téléphones, WhatsApp, administratif, autres) : allumée = ses photos sont
+// montrées, éteinte = retirées ; tout allumé par défaut. Taille des vignettes à la fin. Effet immédiat.
 let anneesComptees = null;
 function annees() {
   if (anneesComptees?.photos === etat.photos) return anneesComptees.liste;
@@ -422,24 +423,18 @@ function majBandeau() {
   let valAnnee = "";
   if (anneeEntiere(c)) valAnnee = c.debut.slice(0, 4);
   else if (c.debut || c.fin) { valAnnee = "perso"; optAnnees.splice(1, 0, ["perso", `${c.debut || "…"} → ${c.fin || "…"}`]); }
-  const bascule = (v, libelle, titre) => {
-    const actif = c.sources.includes(v);
-    return el("button", { class: "puce-filtre" + (actif ? " actif" : ""), "aria-pressed": String(actif), title: titre,
-      onclick: () => { c.sources = actif ? c.sources.filter((s) => s !== v) : [...c.sources, v]; rafraichir(); } }, libelle);
+  const bascule = (k) => {
+    const allumee = !c.exclus.includes(k);
+    return el("button", { class: "puce-filtre bascule" + (allumee ? " allumee" : " eteinte"), "aria-pressed": String(allumee),
+      title: (allumee ? "Montrées. Toucher pour retirer : " : "Retirées. Toucher pour montrer : ") + descriptionCategorie(k),
+      onclick: () => { c.exclus = allumee ? [...c.exclus, k] : c.exclus.filter((s) => s !== k); rafraichir(); } }, libelleCategorie(k));
   };
-  const tel = [...Object.keys(R.telephones || {}).map((qui) => bascule("tel:" + qui, "Tél. " + qui, "Photos prises avec le téléphone " + de(qui))),
-    bascule("wa", "WhatsApp", "Photos reçues ou envoyées par WhatsApp")];
-  const ac = R.libelle_ac || "Photos à part";
-  const sansDocs = !etat.docs.size;
   $("#bandeau").replaceChildren(
     selecteur("Année", valAnnee, optAnnees, (v) => {
       if (v === "perso") return;
       c.debut = v ? v + "-01" : ""; c.fin = v ? v + "-12" : ""; rafraichir();
     }),
-    ...tel,
-    selecteur(ac, c.ac, [["tout", ac], ["masquer", `Sans ${ac}`], ["seul", `${ac} seulement`]], (v) => { c.ac = v; rafraichir(); }),
-    selecteur("Administratif", c.admin, [["tout", "Administratif"], ["masquer", "Sans administratif"], ["seul", "Administratif seulement"]],
-      (v) => { c.admin = v; rafraichir(); }, sansDocs ? { title: "Classement des documents pas encore disponible : seules les captures d'écran nommées comme telles sont reconnues." } : {}),
+    ...categories(R).map(bascule),
     (() => {   // réglage d'affichage, pas un filtre : jamais en surbrillance
       const s = selecteur("Taille des vignettes", taille, Object.entries(TAILLES).map(([k, t]) => [k, t.libelle + " vignettes"]), changerTaille);
       s.classList.remove("actif");
@@ -456,9 +451,9 @@ function majResume() {
   if (c.debut || c.fin) parts.push(`${c.debut || "…"} → ${c.fin || "…"}`);
   if (c.evenement) parts.push(c.evenement);
   if (c.lieu) parts.push(c.lieu.startsWith("p:") ? nomPays(c.lieu.slice(2)) : (d.lieux.get(c.lieu)?.nom || "lieu"));
-  if (c.ac !== "tout") parts.push(c.ac === "masquer" ? "sans « " + etat.reglages.libelle_ac + " »" : etat.reglages.libelle_ac + " seulement");
-  if (c.admin !== "tout") parts.push(c.admin === "masquer" ? "sans administratif" : "administratif seulement");
-  if (c.sources.length) parts.push(c.sources.map(libelleSource).join(" ou "));
+  const exclues = categories(etat.reglages).filter((k) => c.exclus.includes(k));
+  if (exclues.length) parts.push("sans " + exclues.map((k) => libelleCategorie(k, true)).join(", "));
+  parts.push((c.ac ? "avec" : "sans") + " « " + (etat.reglages.libelle_ac || "Photos à part") + " »");
   if (c.type !== "tout") parts.push(c.type === "video" ? "vidéos" : "photos seules");
   if (c.visages !== "tout") parts.push(c.visages === "avec" ? "avec visages" : "sans visage");
   $("#resume").textContent = parts.join(" · ");
@@ -467,8 +462,18 @@ function majResume() {
   $("#nb-filtres").textContent = n;
 }
 
-function libelleSource(s) {
-  return s === "wa" ? "WhatsApp" : s === "autres" ? "autres appareils" : s.startsWith("tel:") ? "téléphone " + de(s.slice(4)) : s;
+// libellés des catégories du bandeau (court : sur la puce ; dans le résumé : en toutes lettres)
+function libelleCategorie(k, resume = false) {
+  if (k.startsWith("tel:")) return resume ? "téléphone " + de(k.slice(4)) : "Tél. " + k.slice(4);
+  const L = { wa: "WhatsApp", admin: resume ? "administratif" : "Administratif", autres: resume ? "autres" : "Autres" };
+  return L[k] || k;
+}
+function descriptionCategorie(k) {
+  if (k.startsWith("tel:")) return "photos prises avec le téléphone " + de(k.slice(4)) + ".";
+  if (k === "wa") return "photos reçues ou envoyées par WhatsApp.";
+  if (k === "admin") return etat.docs.size ? "documents, papiers et captures d'écran."
+    : "captures d'écran (le classement des documents n'est pas encore disponible).";
+  return "photos qui ne relèvent d'aucune autre puce (autres appareils, appareils photo, scans…).";
 }
 
 function majPuces() {
@@ -525,13 +530,13 @@ function ouvrirFiltres() {
     ...parPays.get(cc).sort((a, b) => b[1].n - a[1].n).map(([k, L]) => el("option", { value: k, selected: c.lieu === k }, `${L.nom} (${nf.format(L.n)})`))));
   const annees = [...new Set(etat.photos.map((p) => p.dt.slice(0, 4)).filter((a) => /^\d{4}$/.test(a)))].sort();
   const mois = (id, val) => el("input", { type: "month", id, value: val, min: annees[0] + "-01", max: annees.at(-1) + "-12" });
+  const libAc = etat.reglages.libelle_ac || "Photos à part";
   $("#contenu-filtres").replaceChildren(
-    el("p", { class: "petit" }, "Chaque choix s'applique tout de suite. Les filtres principaux (année, téléphones, WhatsApp, « " + (etat.reglages.libelle_ac || "Photos à part")
-      + " », administratif) et la taille des vignettes sont dans le bandeau, sous la recherche."),
+    el("p", { class: "petit" }, "Chaque choix s'applique tout de suite. L'année, les téléphones, WhatsApp, l'administratif, les autres photos "
+      + "et la taille des vignettes sont dans le bandeau, sous la recherche : une puce allumée montre ses photos, éteinte les retire."),
+    groupe(libAc, el("label", {}, el("input", { type: "checkbox", id: "f-ac", checked: c.ac }), `Inclure les « ${libAc} »`),
+      el("p", { class: "petit" }, (etat.reglages.description_ac || "") + " Exclues par défaut.")),
     groupe("Période précise", el("div", { class: "ligne-champs" }, el("label", {}, "du ", mois("f-debut", c.debut)), el("label", {}, "au ", mois("f-fin", c.fin)))),
-    groupe("Autres appareils", el("label", {}, el("input", { type: "checkbox", name: "f-src", value: "autres", checked: c.sources.includes("autres") }),
-      "Photos d'autres appareils (ni les téléphones, ni WhatsApp)"),
-      el("p", { class: "petit" }, "S'ajoute aux provenances choisies dans le bandeau (l'une ou l'autre).")),
     groupe("Événement", el("select", { id: "f-ev" }, el("option", { value: "" }, "Tous"),
       ...evs.map(([k, E]) => el("option", { value: k, selected: c.evenement === k }, `${k} (${nf.format(E.n)})`)))),
     groupe("Lieu", el("select", { id: "f-lieu" }, el("option", { value: "" }, "Partout"), ...optionsLieux),
@@ -552,9 +557,7 @@ function lireFiltres() {
   criteres.visages = r("f-vis"); criteres.type = r("f-type");
   if (criteres.auto !== r("f-auto")) comptes = null;
   criteres.auto = r("f-auto");
-  // les téléphones et WhatsApp viennent du bandeau : on les garde
-  criteres.sources = [...criteres.sources.filter((s) => s.startsWith("tel:") || s === "wa"),
-    ...[...document.querySelectorAll('input[name="f-src"]:checked')].map((x) => x.value)];
+  criteres.ac = !!$("#f-ac")?.checked;   // les puces du bandeau (catégories) ne sont pas dans le panneau : inchangées
   criteres.evenement = v("#f-ev"); criteres.lieu = v("#f-lieu");
   criteres.quarantaine = $("#f-quar").checked;
 }
