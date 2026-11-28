@@ -38,6 +38,17 @@ button:disabled { opacity: .5; }
 #suggestions button:hover { background: var(--puce); }
 #suggestions small { color: var(--doux); }
 #nb-filtres { position: absolute; top: 2px; right: 0; background: var(--accent); color: var(--accent-texte); border-radius: 9px; font-size: 11px; min-width: 18px; height: 18px; display: grid; place-items: center; }
+/* bandeau des filtres principaux : une ligne qui défile horizontalement sur téléphone */
+#bandeau { display: flex; gap: 6px; padding: 2px 12px 6px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+#bandeau::-webkit-scrollbar { display: none; }
+.puce-filtre { flex: none; font: inherit; font-size: 13px; color: var(--texte); background: var(--surface); border: 1px solid var(--trait);
+  border-radius: 16px; padding: 6px 12px; max-width: 220px; cursor: pointer; }
+select.puce-filtre { appearance: none; -webkit-appearance: none; padding-right: 26px;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 15px) 55%, calc(100% - 10px) 55%; background-size: 5px 5px; background-repeat: no-repeat; }
+.puce-filtre.actif { background-color: var(--puce); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.puce-filtre.reglage { color: var(--doux); }
+#compte-filtres { align-self: center; }
 #resume { padding: 2px 16px 6px; font-size: 13px; color: var(--doux); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #resume.synchro::after { content: " · synchronisation…"; }
 

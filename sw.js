@@ -1,5 +1,5 @@
 // Service worker : met en cache le code de l'application (jamais les photos ni les données) pour démarrer hors ligne.
-const VERSION = "pf-2026-11-28b";
+const VERSION = "pf-2026-11-28c";
 const FICHIERS = ["./", "index.html", "styles.css", "manifest.webmanifest", "icones/icone.svg", "icones/icone-192.png", "icones/icone-512.png",
   "js/app.js", "js/auth.js", "js/config.js", "js/graph.js", "js/donnees.js", "js/filtres.js", "js/miniatures.js", "js/stockage.js",
   "js/lieux.js", "lieux/villes.json.gz"];

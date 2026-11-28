@@ -42,7 +42,7 @@
       <input id="champ-nom" type="search" placeholder="Rechercher un nom…" autocomplete="off" enterkeyhint="search">
       <div id="suggestions" hidden></div>
     </div>
-    <button id="btn-filtres" class="icone" title="Filtres" aria-label="Filtres">
+    <button id="btn-filtres" class="icone" title="Filtres avancés" aria-label="Filtres avancés">
       <svg viewBox="0 0 24 24" width="22" height="22"><path d="M3 5h18M6 12h12M10 19h4" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
       <span id="nb-filtres" hidden></span>
     </button>
@@ -50,6 +50,7 @@
       <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="5" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="19" r="2" fill="currentColor"/></svg>
     </button>
   </header>
+  <div id="bandeau" role="toolbar" aria-label="Filtres principaux"></div>
   <div id="resume"></div>
   <main id="grille-conteneur"><div id="grille"></div></main>
   <nav id="onglets">
@@ -62,9 +63,9 @@
 </div>
 
 <aside id="filtres" hidden>
-  <div class="tete"><h2>Filtres</h2><button id="btn-fermer-filtres" class="icone" aria-label="Fermer">✕</button></div>
+  <div class="tete"><h2>Filtres avancés</h2><button id="btn-fermer-filtres" class="icone" aria-label="Fermer">✕</button></div>
   <div id="contenu-filtres"></div>
-  <div class="pied"><button id="btn-effacer-filtres">Tout effacer</button><button id="btn-appliquer" class="principal">Voir les photos</button></div>
+  <div class="pied"><button id="btn-effacer-filtres">Tout effacer</button><span id="compte-filtres" class="petit"></span><button id="btn-appliquer" class="principal">Fermer</button></div>
 </aside>
 
 <div id="menu" hidden>
