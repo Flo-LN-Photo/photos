@@ -47,6 +47,10 @@ select.puce-filtre { appearance: none; -webkit-appearance: none; padding-right: 
   background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
   background-position: calc(100% - 15px) 55%, calc(100% - 10px) 55%; background-size: 5px 5px; background-repeat: no-repeat; }
 .puce-filtre.actif { background-color: var(--puce); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+/* catégories du bandeau : allumée = photos montrées (fond bleu, coche) ; éteinte = photos retirées (barrée) */
+.puce-filtre.bascule.allumee { background-color: var(--puce); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.puce-filtre.bascule.allumee::before { content: "✓ "; }
+.puce-filtre.bascule.eteinte { color: var(--doux); text-decoration: line-through; border-style: dashed; }
 .puce-filtre.reglage { color: var(--doux); }
 #compte-filtres { align-self: center; }
 #resume { padding: 2px 16px 6px; font-size: 13px; color: var(--doux); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
