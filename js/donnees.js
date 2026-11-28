@@ -104,7 +104,12 @@ export async function charger(progres = () => {}) {
   let brut = await cache.lire("brut");
   let actuelle = null;
   try { actuelle = (await lireJsonAppli("base/actuelle.json")).donnees; } catch (e) {
-    if (!brut) throw new Error("Données de l'outil introuvables dans OneDrive (export pas encore fait ?) — " + e.message);
+    // sans copie locale, impossible d'afficher quoi que ce soit ; avec une copie locale, on continue hors ligne
+    if (!brut) {
+      throw e.status === 404
+        ? Object.assign(new Error("Les données de l'outil ne sont pas encore dans OneDrive."), { type: "donnees-absentes" })
+        : e;
+    }
   }
   if (!brut || (actuelle && actuelle.version !== brut.base.version) || (actuelle && actuelle.cree !== brut.base.cree)) {
     brut = await telechargerBase(actuelle.version, progres);

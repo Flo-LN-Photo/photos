@@ -28,8 +28,28 @@ let liste = [];                // photos affichées
 let lignes = [];               // mise en page de la grille
 
 function montrer(id) {
-  for (const x of ["#accueil", "#chargement", "#appli"]) $(x).hidden = x !== id;
+  for (const x of ["#accueil", "#chargement", "#appli", "#probleme"]) $(x).hidden = x !== id;
 }
+
+// Écran d'erreur une fois connecté : message clair, « Réessayer » et « Se déconnecter » (jamais l'écran de connexion).
+function probleme(e) {
+  console.error(e);
+  let titre = "Un problème empêche d'ouvrir les photos", msg = e.message || String(e);
+  if (e.type === "donnees-absentes") {
+    titre = "Vous êtes connecté";
+    msg = "Les photos ne sont pas encore prêtes : la première copie des données de l'outil dans votre OneDrive n'est pas terminée. Réessayez dans quelques minutes.";
+  } else if (e.status === 401 || e.status === 403) {
+    msg = "OneDrive refuse l'accès. Déconnectez-vous puis reconnectez-vous avec le compte Microsoft des photos.";
+  } else if (e.name === "TypeError" || e.name === "TimeoutError" || e.name === "AbortError") {
+    msg = "Pas de réponse de OneDrive : vérifiez la connexion Internet, puis réessayez.";
+  }
+  $("#titre-probleme").textContent = titre;
+  $("#msg-probleme").textContent = msg;
+  $("#detail-probleme").textContent = e.type === "donnees-absentes" ? "" : `Détail : ${e.message || e}`.slice(0, 300);
+  montrer("#probleme");
+}
+$("#btn-reessayer").addEventListener("click", () => location.reload());
+$("#btn-deconnexion-probleme").addEventListener("click", async () => { auth.seDeconnecter(); await cache.vider(); location.reload(); });
 function msgChargement(t) { $("#msg-chargement").textContent = t; }
 
 // ------------------------------------------------------------------ démarrage
@@ -46,7 +66,7 @@ async function demarrer() {
     criteres = { ...criteresVides(), ...((await cache.lire("criteres")) || {}) };
     if (criteres.lieu && !/^[vp]:/.test(criteres.lieu)) criteres.lieu = "";   // ancien format de lieu
     await charger(msgChargement);
-  } catch (e) { montrer("#accueil"); $("#msg-accueil").textContent = "Erreur : " + e.message; console.error(e); return; }
+  } catch (e) { probleme(e); return; }
   montrer("#appli");
   rafraichir();
   synchroniserDiscret();
@@ -277,7 +297,11 @@ $("#menu").addEventListener("click", async (e) => {
   if (!a) return;
   $("#menu").hidden = true;
   if (a === "synchroniser") synchroniserDiscret();
-  if (a === "recharger-base") { montrer("#chargement"); await telechargerBase(etat.version, msgChargement); await charger(msgChargement); invalider(); comptes = null; montrer("#appli"); rafraichir(); synchroniserDiscret(); }
+  if (a === "recharger-base") {
+    montrer("#chargement");
+    try { await telechargerBase(etat.version, msgChargement); await charger(msgChargement); } catch (e) { probleme(e); return; }
+    invalider(); comptes = null; montrer("#appli"); rafraichir(); synchroniserDiscret();
+  }
   if (a === "deconnexion") { auth.seDeconnecter(); await cache.vider(); location.reload(); }
 });
 function majInfosMenu() {

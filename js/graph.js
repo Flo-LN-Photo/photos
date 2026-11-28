@@ -27,8 +27,12 @@ export async function graph(chemin, options = {}) {
       continue;
     }
     if (!r.ok) {
+      // erreur lisible (le détail technique reste dans la console)
       const texte = await r.text();
-      throw Object.assign(new Error(`Graph ${r.status} : ${texte.slice(0, 200)}`), { status: r.status });
+      let code = "", message = "";
+      try { const j = JSON.parse(texte); code = j.error?.code || ""; message = j.error?.message || ""; } catch { /* pas du JSON */ }
+      console.warn("Microsoft Graph", r.status, texte.slice(0, 500));
+      throw Object.assign(new Error(`OneDrive a répondu ${r.status}${message ? " : " + message : ""}`), { status: r.status, code });
     }
     if (options.brut) return r;
     const type = r.headers.get("Content-Type") || "";
