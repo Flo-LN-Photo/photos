@@ -105,6 +105,39 @@ select { width: 100%; }
 .nav { position: absolute; top: 50%; transform: translateY(-50%); background: rgba(0,0,0,.35); color: #fff; border: 0; font-size: 28px; padding: 6px 12px; }
 #vis-prec { left: 6px; } #vis-suiv { right: 6px; }
 @media (pointer: coarse) { .nav { display: none; } }
+/* sélection dans la mosaïque */
+#barre-selection { display: flex; align-items: center; gap: 8px; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top)); background: var(--puce); }
+#nb-selection { flex: 1; font-weight: 600; }
+button.danger { background: #c62828; border-color: #c62828; color: #fff; }
+.vignette .coche { position: absolute; left: 6px; top: 6px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff;
+  background: rgba(0,0,0,.25); box-shadow: 0 0 3px rgba(0,0,0,.6); display: none; }
+@media (hover: hover) { .vignette:hover .coche { display: block; } }
+.selection .vignette .coche { display: block; }
+.vignette.choisie { outline: 3px solid var(--accent); outline-offset: -3px; }
+.vignette.choisie .coche { background: var(--accent); }
+.vignette.choisie .coche::after { content: "✓"; color: #fff; font-size: 14px; position: absolute; left: 4px; top: 0; }
+.selection .titre-mois { cursor: pointer; text-decoration: underline dotted; }
+#envoi-lot { position: fixed; inset: 0; z-index: 50; background: var(--fond); display: flex; flex-direction: column; }
+#envoi-lot .tete { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top)); }
+#envoi-lot .corps { flex: 1; padding: 8px 16px; display: flex; flex-direction: column; gap: 10px; }
+#envoi-lot .pied { display: flex; gap: 8px; justify-content: flex-end; padding: 8px 16px; padding-bottom: max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--trait); }
+#confirmation { border: 1px solid var(--trait); border-radius: 14px; background: var(--surface); color: var(--texte); max-width: min(92vw, 440px); padding: 18px; }
+#confirmation::backdrop { background: rgba(0,0,0,.45); }
+#confirmation h2 { margin: 0 0 8px; font-size: 18px; }
+#confirmation .pied { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+#toast { position: fixed; left: 50%; bottom: calc(70px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 60;
+  background: #222; color: #fff; border-radius: 12px; padding: 10px 14px; display: flex; gap: 12px; align-items: center; max-width: 92vw; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+#toast button { background: none; border: 0; color: #8ab4ff; font-weight: 600; padding: 4px 6px; }
+#envoi { position: fixed; inset: 0; z-index: 50; background: var(--fond); display: flex; flex-direction: column; }
+#envoi .tete { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top)); }
+#envoi-apercu { flex: 1; min-height: 160px; display: flex; align-items: center; justify-content: center; background: #111; overflow: hidden; }
+#envoi-canevas { touch-action: none; cursor: crosshair; }
+#envoi-cadre { width: auto; }
+#envoi-outils { padding: 8px 16px 0; display: flex; flex-direction: column; gap: 8px; }
+.ligne-outils { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ligne-outils input[type="range"] { flex: 1; min-width: 120px; }
+#envoi-info { margin: 6px 16px; min-height: 1.4em; }
+#envoi .pied { display: flex; gap: 8px; justify-content: flex-end; padding: 8px 16px; padding-bottom: max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--trait); }
 #vis-infos { padding: 10px 16px; padding-bottom: max(12px, env(safe-area-inset-bottom)); max-height: 34vh; overflow-y: auto; background: #111; }
 #vis-infos p { margin: 4px 0; }
 #vis-infos .petit { color: #aab; }

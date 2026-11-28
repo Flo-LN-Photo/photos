@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://graph.microsoft.com https://login.microsoftonline.com https://*.1drv.com https://*.livefilestore.com https://*.onedrive.com https://*.microsoftpersonalcontent.com https://*.sharepoint.com; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://graph.microsoft.com https://login.microsoftonline.com https://*.1drv.com https://*.livefilestore.com https://*.onedrive.com https://*.microsoftpersonalcontent.com https://*.sharepoint.com https://*.svc.ms; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#1f2a36">
 <title>Photos famille</title>
@@ -50,6 +50,12 @@
       <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="5" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="19" r="2" fill="currentColor"/></svg>
     </button>
   </header>
+  <div id="barre-selection" hidden>
+    <button id="btn-fin-selection" class="icone" aria-label="Terminer la sélection">✕</button>
+    <span id="nb-selection"></span>
+    <button id="btn-envoyer-sel">Envoyer</button>
+    <button id="btn-supprimer-sel" class="danger">Supprimer</button>
+  </div>
   <div id="bandeau" role="toolbar" aria-label="Filtres principaux"></div>
   <div id="resume"></div>
   <main id="grille-conteneur"><div id="grille"></div></main>
@@ -79,12 +85,60 @@
   <div class="tete">
     <button id="btn-fermer-vis" class="icone" aria-label="Fermer">✕</button>
     <span id="vis-titre"></span>
+    <button id="btn-envoyer-vis" class="icone" title="Envoyer" aria-label="Envoyer">
+      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 3v12M7 8l5-5 5 5M5 14v5h14v-5" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button id="btn-supprimer-vis" class="icone" title="Mettre à la corbeille" aria-label="Mettre à la corbeille">
+      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
     <button id="btn-cadres" class="icone" title="Afficher les noms" aria-label="Afficher les noms">☺</button>
   </div>
   <div id="vis-cadre"><img id="vis-img" alt=""><div id="vis-visages"></div>
     <button id="vis-prec" class="nav" aria-label="Précédente">‹</button><button id="vis-suiv" class="nav" aria-label="Suivante">›</button></div>
   <div id="vis-infos"></div>
 </div>
+
+<div id="envoi" hidden>
+  <div class="tete">
+    <button id="btn-fermer-envoi" class="icone" aria-label="Fermer">✕</button>
+    <span><b>Envoyer</b> <span id="envoi-titre" class="petit"></span></span>
+    <span></span>
+  </div>
+  <div id="envoi-apercu"><canvas id="envoi-canevas"></canvas></div>
+  <p id="envoi-video" class="petit" hidden>Les vidéos sont envoyées telles quelles.</p>
+  <div id="envoi-outils">
+    <div class="ligne-outils">
+      <button data-rot="-90" title="Pivoter à gauche" aria-label="Pivoter à gauche">⟲</button>
+      <button data-rot="90" title="Pivoter à droite" aria-label="Pivoter à droite">⟳</button>
+      <select id="envoi-cadre" aria-label="Recadrage"></select>
+      <button id="btn-sans-cadre">Sans recadrage</button>
+    </div>
+    <label class="ligne-outils">Luminosité <input id="envoi-lum" type="range" min="-50" max="50" step="5" value="0"></label>
+    <div class="choix" id="envoi-tailles"></div>
+    <label><input id="envoi-gps" type="checkbox" checked> Retirer la position GPS et les autres informations de la photo</label>
+  </div>
+  <p id="envoi-info" class="petit"></p>
+  <div class="pied"><button id="btn-telecharger">Télécharger</button><button id="btn-envoyer" class="principal">Envoyer…</button></div>
+</div>
+
+<div id="envoi-lot" hidden>
+  <div class="tete"><button id="btn-fermer-envoi-lot" class="icone" aria-label="Fermer">✕</button><b id="envoi-lot-titre">Envoyer</b><span></span></div>
+  <div class="corps">
+    <p class="petit">Chaque photo est réduite et réencodée sur l'appareil ; les originaux dans OneDrive ne changent pas.</p>
+    <div class="choix" id="envoi-lot-tailles"></div>
+    <label><input id="envoi-lot-gps" type="checkbox" checked> Retirer la position GPS et les autres informations des photos</label>
+    <p id="envoi-lot-info" class="petit"></p>
+  </div>
+  <div class="pied"><button id="btn-telecharger-lot">Télécharger</button><button id="btn-envoyer-lot" class="principal">Envoyer…</button></div>
+</div>
+
+<dialog id="confirmation">
+  <h2 id="conf-titre"></h2>
+  <p id="conf-texte"></p>
+  <div class="pied"><button id="conf-non">Annuler</button><button id="conf-oui" class="danger"></button></div>
+</dialog>
+
+<div id="toast" hidden><span id="toast-texte"></span><button id="toast-bouton" hidden></button></div>
 
 <script type="module" src="js/app.js"></script>
 </body>

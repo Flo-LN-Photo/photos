@@ -1,8 +1,8 @@
 // Service worker : met en cache le code de l'application (jamais les photos ni les données) pour démarrer hors ligne.
-const VERSION = "pf-2026-11-28c";
+const VERSION = "pf-2026-11-28d";
 const FICHIERS = ["./", "index.html", "styles.css", "manifest.webmanifest", "icones/icone.svg", "icones/icone-192.png", "icones/icone-512.png",
   "js/app.js", "js/auth.js", "js/config.js", "js/graph.js", "js/donnees.js", "js/filtres.js", "js/miniatures.js", "js/stockage.js",
-  "js/lieux.js", "lieux/villes.json.gz"];
+  "js/lieux.js", "js/envoi.js", "js/ecran-envoi.js", "js/suppression.js", "lieux/villes.json.gz"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FICHIERS)).then(() => self.skipWaiting()));
