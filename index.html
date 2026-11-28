@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://graph.microsoft.com https://login.microsoftonline.com https://*.1drv.com https://*.livefilestore.com https://*.onedrive.com https://*.microsoftpersonalcontent.com https://*.sharepoint.com; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#1f2a36">
+<title>Photos famille</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icones/icone.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icones/icone-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="accueil" class="ecran-plein" hidden>
+  <img src="icones/icone.svg" alt="" width="96" height="96">
+  <h1>Photos famille</h1>
+  <p>Vos photos OneDrive, avec la recherche par nom.</p>
+  <button id="btn-connexion" class="principal">Se connecter avec Microsoft</button>
+  <p class="petit" id="msg-accueil"></p>
+</div>
+
+<div id="chargement" class="ecran-plein" hidden>
+  <div class="roue"></div>
+  <p id="msg-chargement">Chargement…</p>
+</div>
+
+<div id="appli" hidden>
+  <header id="barre">
+    <div id="recherche">
+      <div id="puces"></div>
+      <input id="champ-nom" type="search" placeholder="Rechercher un nom…" autocomplete="off" enterkeyhint="search">
+      <div id="suggestions" hidden></div>
+    </div>
+    <button id="btn-filtres" class="icone" title="Filtres" aria-label="Filtres">
+      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M3 5h18M6 12h12M10 19h4" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+      <span id="nb-filtres" hidden></span>
+    </button>
+    <button id="btn-menu" class="icone" title="Menu" aria-label="Menu">
+      <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="5" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="19" r="2" fill="currentColor"/></svg>
+    </button>
+  </header>
+  <div id="resume"></div>
+  <main id="grille-conteneur"><div id="grille"></div></main>
+  <nav id="onglets">
+    <button data-onglet="photos" class="actif">Photos</button>
+    <button data-onglet="personnes">Personnes</button>
+    <button data-onglet="evenements">Événements</button>
+  </nav>
+  <section id="vue-personnes" class="vue" hidden></section>
+  <section id="vue-evenements" class="vue" hidden></section>
+</div>
+
+<aside id="filtres" hidden>
+  <div class="tete"><h2>Filtres</h2><button id="btn-fermer-filtres" class="icone" aria-label="Fermer">✕</button></div>
+  <div id="contenu-filtres"></div>
+  <div class="pied"><button id="btn-effacer-filtres">Tout effacer</button><button id="btn-appliquer" class="principal">Voir les photos</button></div>
+</aside>
+
+<div id="menu" hidden>
+  <button data-action="synchroniser">Synchroniser maintenant</button>
+  <button data-action="recharger-base">Recharger les données</button>
+  <button data-action="deconnexion">Se déconnecter</button>
+  <p class="petit" id="infos-menu"></p>
+</div>
+
+<div id="visionneuse" hidden>
+  <div class="tete">
+    <button id="btn-fermer-vis" class="icone" aria-label="Fermer">✕</button>
+    <span id="vis-titre"></span>
+    <button id="btn-cadres" class="icone" title="Afficher les noms" aria-label="Afficher les noms">☺</button>
+  </div>
+  <div id="vis-cadre"><img id="vis-img" alt=""><div id="vis-visages"></div>
+    <button id="vis-prec" class="nav" aria-label="Précédente">‹</button><button id="vis-suiv" class="nav" aria-label="Suivante">›</button></div>
+  <div id="vis-infos"></div>
+</div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,101 @@
+:root {
+  --fond: #f6f5f2; --surface: #ffffff; --texte: #1d2329; --doux: #5f6b76; --trait: #dcdad4;
+  --accent: #1f6feb; --accent-texte: #fff; --puce: #e8eefc; --cadre: #ffcc33; --cadre-auto: #7fd1ff;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --fond: #111418; --surface: #1b2026; --texte: #e8eaed; --doux: #9aa4ae; --trait: #2c333b;
+    --accent: #5b9dff; --accent-texte: #0b1220; --puce: #23324a; color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--fond); color: var(--texte);
+  font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+button { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--trait); border-radius: 10px; padding: 8px 14px; cursor: pointer; }
+button.principal { background: var(--accent); color: var(--accent-texte); border-color: var(--accent); font-weight: 600; }
+button.icone { border: 0; background: none; padding: 8px; display: grid; place-items: center; position: relative; }
+button:disabled { opacity: .5; }
+[hidden] { display: none !important; }
+.petit { font-size: 13px; color: var(--doux); }
+.marge { margin: 12px 16px; }
+
+.ecran-plein { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; }
+.ecran-plein h1 { margin: 0; font-size: 26px; }
+.roue { width: 36px; height: 36px; border-radius: 50%; border: 4px solid var(--trait); border-top-color: var(--accent); animation: tourne 1s linear infinite; }
+@keyframes tourne { to { transform: rotate(360deg); } }
+
+#appli { position: fixed; inset: 0; display: flex; flex-direction: column; }
+#barre { display: flex; align-items: center; gap: 4px; padding: 8px 8px 4px 12px; padding-top: max(8px, env(safe-area-inset-top)); background: var(--fond); }
+#recherche { flex: 1; position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 42px;
+  background: var(--surface); border: 1px solid var(--trait); border-radius: 22px; padding: 4px 12px; }
+#champ-nom { flex: 1; min-width: 90px; border: 0; outline: 0; background: none; color: inherit; font: inherit; padding: 6px 0; }
+#puces { display: contents; }
+.puce { display: inline-flex; align-items: center; gap: 4px; background: var(--puce); border: 0; border-radius: 14px; padding: 3px 4px 3px 10px; font-size: 14px; }
+.puce button { border: 0; background: none; padding: 0 6px; font-size: 12px; }
+#vis-infos .puce { padding: 4px 10px; margin: 0 6px 6px 0; }
+#suggestions { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20; background: var(--surface); border: 1px solid var(--trait);
+  border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.15); max-height: 60vh; overflow: auto; }
+#suggestions button { display: flex; justify-content: space-between; width: 100%; border: 0; border-radius: 0; padding: 10px 14px; background: none; text-align: left; }
+#suggestions button:hover { background: var(--puce); }
+#suggestions small { color: var(--doux); }
+#nb-filtres { position: absolute; top: 2px; right: 0; background: var(--accent); color: var(--accent-texte); border-radius: 9px; font-size: 11px; min-width: 18px; height: 18px; display: grid; place-items: center; }
+#resume { padding: 2px 16px 6px; font-size: 13px; color: var(--doux); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#resume.synchro::after { content: " · synchronisation…"; }
+
+#grille-conteneur { flex: 1; overflow-y: auto; overflow-x: hidden; position: relative; overscroll-behavior: contain; }
+#grille { position: relative; }
+.titre-mois, .ligne { position: absolute; left: 0; right: 0; top: 0; }
+.titre-mois { padding: 14px 12px 0; font-weight: 600; text-transform: capitalize; }
+.ligne { display: flex; }
+.vignette { border: 1px solid var(--fond); border-radius: 0; padding: 0; background: var(--trait) center / cover no-repeat; flex: none; position: relative; }
+.vignette.sans { background: repeating-linear-gradient(45deg, var(--trait), var(--trait) 6px, var(--surface) 6px, var(--surface) 12px); }
+.vignette.video::after { content: "▶"; position: absolute; right: 6px; bottom: 4px; color: #fff; text-shadow: 0 0 4px #000; font-size: 13px; }
+
+#onglets { display: flex; border-top: 1px solid var(--trait); background: var(--surface); padding-bottom: env(safe-area-inset-bottom); }
+#onglets button { flex: 1; border: 0; border-radius: 0; background: none; padding: 12px 0; color: var(--doux); }
+#onglets button.actif { color: var(--accent); font-weight: 600; }
+.vue { flex: 1; overflow-y: auto; }
+.personnes { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; padding: 0 12px 16px; }
+.personne { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 6px; text-align: center; }
+.personne span { font-size: 14px; line-height: 1.2; }
+.personne small, .evenement small { color: var(--doux); }
+.avatar { width: 72px; height: 72px; border-radius: 50%; background: var(--trait); }
+.evenements { display: flex; flex-direction: column; padding: 8px 12px 16px; gap: 6px; }
+.evenement { display: flex; justify-content: space-between; gap: 12px; text-align: left; }
+
+#filtres { position: fixed; inset: 0; z-index: 30; background: var(--fond); display: flex; flex-direction: column; }
+@media (min-width: 700px) { #filtres { left: auto; width: 420px; box-shadow: -8px 0 24px rgba(0,0,0,.2); } }
+#filtres .tete, #visionneuse .tete { display: flex; align-items: center; justify-content: space-between; padding: 8px 8px 8px 16px; padding-top: max(8px, env(safe-area-inset-top)); }
+#filtres h2 { margin: 0; font-size: 18px; }
+#contenu-filtres { flex: 1; overflow-y: auto; padding: 0 16px; }
+fieldset { border: 0; border-top: 1px solid var(--trait); margin: 0; padding: 12px 0; }
+legend { font-weight: 600; padding: 0 0 6px; }
+.choix { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.choix label, fieldset > label { display: inline-flex; align-items: center; gap: 6px; padding: 4px 0; }
+.ligne-champs { display: flex; gap: 12px; flex-wrap: wrap; }
+input[type="month"], select { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--trait); border-radius: 8px; padding: 6px 8px; max-width: 100%; }
+select { width: 100%; }
+#filtres .pied { display: flex; gap: 8px; justify-content: space-between; padding: 12px 16px; padding-bottom: max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--trait); }
+
+#menu { position: fixed; top: 52px; right: 8px; z-index: 25; background: var(--surface); border: 1px solid var(--trait); border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.2); display: flex; flex-direction: column; min-width: 240px; padding: 6px; }
+#menu button { border: 0; text-align: left; background: none; }
+#menu button:hover { background: var(--puce); }
+#menu p { margin: 6px 12px; max-width: 260px; }
+
+#visionneuse { position: fixed; inset: 0; z-index: 40; background: #000; color: #eee; display: flex; flex-direction: column; }
+#visionneuse button.icone { color: #eee; font-size: 20px; }
+#vis-titre { flex: 1; padding: 0 8px; text-transform: capitalize; }
+#vis-cadre { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; }
+#vis-img { max-width: 100%; max-height: 100%; display: block; }
+#vis-visages { position: absolute; pointer-events: none; }
+.cadre { position: absolute; border: 2px solid var(--cadre); border-radius: 4px; }
+.cadre.auto { border-style: dashed; border-color: var(--cadre-auto); }
+.cadre.anonyme { border-color: rgba(255,255,255,.35); border-width: 1px; }
+.cadre span { position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: 3px; white-space: nowrap; background: rgba(0,0,0,.65); color: #fff; font-size: 12px; padding: 1px 6px; border-radius: 6px; }
+.nav { position: absolute; top: 50%; transform: translateY(-50%); background: rgba(0,0,0,.35); color: #fff; border: 0; font-size: 28px; padding: 6px 12px; }
+#vis-prec { left: 6px; } #vis-suiv { right: 6px; }
+@media (pointer: coarse) { .nav { display: none; } }
+#vis-infos { padding: 10px 16px; padding-bottom: max(12px, env(safe-area-inset-bottom)); max-height: 34vh; overflow-y: auto; background: #111; }
+#vis-infos p { margin: 4px 0; }
+#vis-infos .petit { color: #aab; }
+#vis-infos button:not(.puce) { background: #222; color: #eee; border-color: #333; }
+#vis-infos .puce { background: #2a3550; color: #fff; }
