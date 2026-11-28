@@ -23,10 +23,14 @@ export function deriver() {
   if (derive && derive.photos === etat.photos && derive.lieuxCharges === lieuxCharges()) return derive;
   const R = etat.reglages;
   const reWa = new RegExp(R.whatsapp, "i");
-  // téléphone : motif du modèle d'appareil, éventuellement limité à une période (même modèle chez deux personnes)
+  // téléphone : motif du modèle d'appareil (ou nom exact, « exact »), éventuellement limité à une période
+  // (même modèle chez deux personnes) et hors de certains dossiers (« sauf_dossiers »)
   const tels = Object.entries(R.telephones || {}).map(([qui, motifs]) => [qui, motifs.map((m) =>
-    typeof m === "string" ? { modele: m.toLowerCase() } : { ...m, modele: String(m.modele || "").toLowerCase() })]);
+    typeof m === "string" ? { modele: m.toLowerCase() }
+      : { ...m, modele: String(m.modele || "").toLowerCase(), sauf: (m.sauf_dossiers || []).map((d) => d.toLowerCase() + "/") })]);
   const dansPeriode = (m, dt) => (!m.du || (dt && dt.slice(0, 7) >= m.du)) && (!m.au || (dt && dt.slice(0, 7) <= m.au));
+  const correspond = (m, app, dt, cl) => m.modele && (m.exact ? app === m.modele : app.includes(m.modele))
+    && dansPeriode(m, dt) && !(m.sauf || []).some((d) => cl.startsWith(d));
   const foyer = new Set(R.foyer || []);
   const dossiersAc = (R.dossiers_ac || []).map((d) => d.toLowerCase() + "/");
   const niveau2 = new Set(R.evenements_niveau2 || []);
@@ -45,7 +49,7 @@ export function deriver() {
     }
     const app = (p.app || "").toLowerCase();
     let tel = null;
-    for (const [qui, motifs] of tels) if (app && motifs.some((m) => m.modele && app.includes(m.modele) && dansPeriode(m, p.dt))) { tel = qui; break; }
+    for (const [qui, motifs] of tels) if (app && motifs.some((m) => correspond(m, app, p.dt, cl))) { tel = qui; break; }
     const tousNoms = new Set([...nomsF, ...nomsSur]);
     const ac = dossiersAc.some((d) => cl.startsWith(d)) && ![...tousNoms].some((n) => foyer.has(n));
     const ev = eventDe(origine, niveau2);
