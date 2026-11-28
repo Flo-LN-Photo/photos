@@ -1,0 +1,33 @@
+onnxruntime-web 1.31.1 (Microsoft, licence MIT) — exécution des réseaux YuNet et ArcFace dans le navigateur.
+
+Origine : paquet npm officiel https://registry.npmjs.org/onnxruntime-web/-/onnxruntime-web-1.31.1.tgz
+(code : https://github.com/microsoft/onnxruntime), téléchargé le 2026-11-28.
+Empreinte SHA-512 du paquet identique à celle publiée par le registre npm
+(5GeH+bWQ+HxM10z7erGlsWqryrwMbSvm/1tkIsKTT48g0fI19VXVVC435t4t7VsPdSQeS7NmuZPXrQ73k82URw==).
+
+Fichiers gardés (dossier dist du paquet, inchangés), SHA-256 :
+  ort.wasm.min.mjs              C21D9C326D453A4A61398270C804D5979E118540597CB0C07F7B3D64E6098234
+  ort-wasm-simd-threaded.mjs    30ED0B5CD1182EDE931FEA448AFB567D4DC705EC957AF09F108A2BE5F770DAC3
+  ort-wasm-simd-threaded.wasm   4B884C203B0FA48D057BE3332C65513FF85AA3C5BDDD6946ACC0FAB7ECDA001D
+
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
