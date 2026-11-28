@@ -2,10 +2,15 @@
 import { etat, cheminDossier } from "./donnees.js";
 import { lieuDe, lieuxCharges } from "./lieux.js";
 
+// Par défaut (demande du 2026-11-28), les photos « à part » sont masquées.
 export const criteresVides = () => ({
-  noms: [], debut: "", fin: "", sources: [], ac: "tout", evenement: "", lieu: "",
+  noms: [], debut: "", fin: "", sources: [], ac: "masquer", admin: "tout", evenement: "", lieu: "",
   visages: "tout", type: "tout", auto: "sur", quarantaine: false,
 });
+
+// Photos « administratives » (documents, papiers, captures d'écran) : classement calculé sur le PC pour les photos
+// du catalogue (fichier documents.json.gz) ; pour les nouvelles photos, seulement les captures d'écran nommées comme telles.
+const RE_CAPTURE = /screenshot|capture d|capture_|captur/i;
 
 let derive = null;   // cache des propriétés calculées (invalidé à chaque reconstruction)
 
@@ -63,7 +68,8 @@ export function deriver() {
       lieux.set(lieu, E);
       pays.set(L.pays, (pays.get(L.pays) || 0) + 1);
     }
-    props.set(p.id, { chemin, nomsF, nomsSur, nomsProb, tel, ac, ev, wa, lieu, pays: L ? L.pays : "", lieuInfo: L, nVis: vis.length });
+    const admin = etat.docs.get(p.id) || (RE_CAPTURE.test(p.nom) ? "capture" : "");
+    props.set(p.id, { chemin, nomsF, nomsSur, nomsProb, tel, ac, ev, wa, admin, lieu, pays: L ? L.pays : "", lieuInfo: L, nVis: vis.length });
     if (!p.q) {
       const E = evenements.get(ev) || { n: 0, debut: "", fin: "" };
       E.n++;
@@ -96,6 +102,8 @@ export function filtrer(c) {
     if (c.type === "video" && p.ty !== "v") continue;
     if (c.ac === "masquer" && pr.ac) continue;
     if (c.ac === "seul" && !pr.ac) continue;
+    if (c.admin === "masquer" && pr.admin) continue;
+    if (c.admin === "seul" && !pr.admin) continue;
     if (c.evenement && pr.ev !== c.evenement) continue;
     if (c.lieu && (c.lieu.startsWith("p:") ? pr.pays !== c.lieu.slice(2) : pr.lieu !== c.lieu)) continue;
     if (c.visages === "avec" && !pr.nVis) continue;

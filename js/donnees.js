@@ -21,6 +21,7 @@ export const etat = {
   dossiers: new Map(),       // id dossier -> [nom, id parent]
   visages: new Map(),        // contenu -> [visage]
   noms: [], speciaux: new Set(),
+  docs: new Map(),           // id OneDrive -> "document" ou "capture" (filtre « Administratif »)
   reglages: { ...REGLAGES_DEFAUT },
   majLe: null,
 };
@@ -93,6 +94,8 @@ function construire(brut) {
     V.get(f.c).push(f);
   }
   etat.visages = V;
+  etat.docs = new Map();
+  for (const classe of ["document", "capture"]) for (const id of brut.docs?.[classe] || []) etat.docs.set(id, classe);
   etat.majLe = brut.majLe || base.cree;
   etat._brut = brut;
 }
@@ -113,6 +116,15 @@ export async function charger(progres = () => {}) {
   }
   if (!brut || (actuelle && actuelle.version !== brut.base.version) || (actuelle && actuelle.cree !== brut.base.cree)) {
     brut = await telechargerBase(actuelle.version, progres);
+  }
+  // classement « administratif » (fichier facultatif, mis à jour indépendamment de la base)
+  if (actuelle?.documents && brut.docsCree !== actuelle.documents) {
+    try {
+      progres("Téléchargement du classement des documents…");
+      brut.docs = (await lireJsonAppli(`base/${brut.base.version}/documents.json.gz`, { gz: true })).donnees;
+      brut.docsCree = actuelle.documents;
+      await cache.ecrire("brut", brut);
+    } catch (e) { console.warn("classement des documents indisponible", e); }
   }
   construire(brut);
   await chargerReglages();

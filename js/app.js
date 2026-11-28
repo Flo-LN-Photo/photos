@@ -21,6 +21,7 @@ const el = (tag, attrs = {}, ...enfants) => {
 const MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
 const moisDe = (d) => (d && /^\d{4}-\d\d/.test(d) ? `${MOIS[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}` : "Date inconnue");
 const nf = new Intl.NumberFormat("fr-FR");
+const de = (nom) => (/^[aeiouyhàâäéèêëîïôöùûü]/i.test(nom) ? "d'" : "de ") + nom;   // élision devant une voyelle ou un h muet
 const court = (nom) => nom;   // les noms complets sont gardés (homonymes possibles)
 
 let criteres = criteresVides();
@@ -63,8 +64,8 @@ async function demarrer() {
   if (!auth.estConnecte()) { montrer("#accueil"); return; }
   montrer("#chargement");
   try {
-    criteres = { ...criteresVides(), ...((await cache.lire("criteres")) || {}) };
-    if (criteres.lieu && !/^[vp]:/.test(criteres.lieu)) criteres.lieu = "";   // ancien format de lieu
+    // chaque ouverture repart des filtres par défaut (photos « à part » masquées) ; seule la taille des vignettes est retenue
+    criteres = criteresVides();
     await charger(msgChargement);
   } catch (e) { probleme(e); return; }
   montrer("#appli");
@@ -89,11 +90,24 @@ $("#btn-connexion").addEventListener("click", () => auth.seConnecter());
 const conteneur = $("#grille-conteneur"), grille = $("#grille");
 let colonnes = 4, cote = 100;
 const TITRE = 40;
+// Taille des vignettes, retenue sur cet appareil : nombre de colonnes sur téléphone (toujours 3 au moins),
+// largeur visée ailleurs.
+const TAILLES = { petit: { libelle: "Petites", tel: 5, cible: 100 }, moyen: { libelle: "Moyennes", tel: 4, cible: 150 },
+  grand: { libelle: "Grandes", tel: 3, cible: 230 } };
+let taille = (() => { try { return TAILLES[localStorage.getItem("pf.taille")] ? localStorage.getItem("pf.taille") : "moyen"; } catch { return "moyen"; } })();
+function changerTaille(t) {
+  if (!TAILLES[t] || t === taille) return;
+  taille = t;
+  try { localStorage.setItem("pf.taille", t); } catch { /* rien */ }
+  const r = premierVisible(); miseEnPage(); viderRendu(); allerA(r);
+}
 
 function miseEnPage() {
   const largeur = conteneur.clientWidth;
-  colonnes = Math.max(3, Math.round(largeur / 130));
+  const t = TAILLES[taille];
+  colonnes = largeur < 600 ? t.tel : Math.max(3, Math.round(largeur / t.cible));
   cote = largeur / colonnes;
+  mini.definirTaille(cote);
   lignes = [];
   let y = 0, mois = null, ligne = null;
   for (let i = 0; i < liste.length; i++) {
@@ -168,14 +182,85 @@ function rafraichir(garderPosition = false) {
   dessiner();
   majResume();
   majPuces();
-  cache.ecrire("criteres", criteres);
+  majBandeau();
+  if (!$("#filtres").hidden) $("#compte-filtres").textContent = `${nf.format(liste.length)} ${liste.length > 1 ? "photos" : "photo"}`;
+}
+// Plusieurs changements rapprochés (case cochée, liste déroulante…) : un seul recalcul par image affichée.
+let rafraichirPrevu = false;
+function rafraichirBientot() {
+  if (rafraichirPrevu) return;
+  rafraichirPrevu = true;
+  requestAnimationFrame(() => { rafraichirPrevu = false; rafraichir(); });
 }
 
 // ------------------------------------------------------------------ résumé et puces de noms
+const anneeEntiere = (c) => c.debut && c.fin && c.debut.slice(0, 4) === c.fin.slice(0, 4) && c.debut.endsWith("-01") && c.fin.endsWith("-12");
+// filtres avancés actifs (les filtres principaux sont visibles dans le bandeau)
 function nbFiltres() {
   const c = criteres, v = criteresVides();
-  return ["debut", "fin", "ac", "evenement", "lieu", "visages", "type"].filter((k) => c[k] !== v[k]).length
-    + (c.sources.length ? 1 : 0) + (c.quarantaine ? 1 : 0) + (c.auto !== v.auto ? 1 : 0);
+  return ["evenement", "lieu", "visages", "type"].filter((k) => c[k] !== v[k]).length
+    + (c.sources.includes("autres") ? 1 : 0) + (c.quarantaine ? 1 : 0) + (c.auto !== v.auto ? 1 : 0)
+    + ((c.debut || c.fin) && !anneeEntiere(c) ? 1 : 0);
+}
+
+// ------------------------------------------------------------------ bandeau des filtres principaux
+// Nom (champ de recherche), année, téléphones, photos AC, administratif, taille des vignettes : effet immédiat.
+let anneesComptees = null;
+function annees() {
+  if (anneesComptees?.photos === etat.photos) return anneesComptees.liste;
+  const n = new Map();
+  for (const p of etat.photos) if (!p.q && /^\d{4}/.test(p.dt)) n.set(p.dt.slice(0, 4), (n.get(p.dt.slice(0, 4)) || 0) + 1);
+  anneesComptees = { photos: etat.photos, liste: [...n.entries()].sort((a, b) => b[0].localeCompare(a[0])) };
+  return anneesComptees.liste;
+}
+// Une liste déroulante prend la largeur de sa plus longue option : on l'ajuste au texte affiché.
+const mesureur = document.createElement("canvas").getContext("2d");
+function ajusterLargeur(s) {
+  requestAnimationFrame(() => {
+    const st = getComputedStyle(s);
+    mesureur.font = `${st.fontWeight} ${st.fontSize} ${st.fontFamily}`;
+    const texte = s.options[s.selectedIndex]?.text || "";
+    s.style.width = Math.ceil(mesureur.measureText(texte).width + 40) + "px";
+  });
+}
+function selecteur(titre, valeur, options, rappel, attrs = {}) {
+  const s = el("select", { class: "puce-filtre" + (valeur && valeur !== options[0][0] ? " actif" : ""), "aria-label": titre, ...attrs },
+    ...options.map(([v, lib]) => el("option", { value: v, selected: v === valeur }, lib)));
+  s.addEventListener("change", () => { ajusterLargeur(s); rappel(s.value); });
+  ajusterLargeur(s);
+  return s;
+}
+function majBandeau() {
+  const c = criteres, R = etat.reglages;
+  const optAnnees = [["", "Année"], ...annees().map(([a, n]) => [a, `${a} (${nf.format(n)})`])];
+  let valAnnee = "";
+  if (anneeEntiere(c)) valAnnee = c.debut.slice(0, 4);
+  else if (c.debut || c.fin) { valAnnee = "perso"; optAnnees.splice(1, 0, ["perso", `${c.debut || "…"} → ${c.fin || "…"}`]); }
+  const bascule = (v, libelle, titre) => {
+    const actif = c.sources.includes(v);
+    return el("button", { class: "puce-filtre" + (actif ? " actif" : ""), "aria-pressed": String(actif), title: titre,
+      onclick: () => { c.sources = actif ? c.sources.filter((s) => s !== v) : [...c.sources, v]; rafraichir(); } }, libelle);
+  };
+  const tel = [...Object.keys(R.telephones || {}).map((qui) => bascule("tel:" + qui, "Tél. " + qui, "Photos prises avec le téléphone " + de(qui))),
+    bascule("wa", "WhatsApp", "Photos reçues ou envoyées par WhatsApp")];
+  const ac = R.libelle_ac || "Photos à part";
+  const sansDocs = !etat.docs.size;
+  $("#bandeau").replaceChildren(
+    selecteur("Année", valAnnee, optAnnees, (v) => {
+      if (v === "perso") return;
+      c.debut = v ? v + "-01" : ""; c.fin = v ? v + "-12" : ""; rafraichir();
+    }),
+    ...tel,
+    selecteur(ac, c.ac, [["tout", ac], ["masquer", `Sans ${ac}`], ["seul", `${ac} seulement`]], (v) => { c.ac = v; rafraichir(); }),
+    selecteur("Administratif", c.admin, [["tout", "Administratif"], ["masquer", "Sans administratif"], ["seul", "Administratif seulement"]],
+      (v) => { c.admin = v; rafraichir(); }, sansDocs ? { title: "Classement des documents pas encore disponible : seules les captures d'écran nommées comme telles sont reconnues." } : {}),
+    (() => {   // réglage d'affichage, pas un filtre : jamais en surbrillance
+      const s = selecteur("Taille des vignettes", taille, Object.entries(TAILLES).map(([k, t]) => [k, t.libelle + " vignettes"]), changerTaille);
+      s.classList.remove("actif");
+      s.classList.add("reglage");
+      return s;
+    })(),
+  );
 }
 
 function majResume() {
@@ -186,6 +271,7 @@ function majResume() {
   if (c.evenement) parts.push(c.evenement);
   if (c.lieu) parts.push(c.lieu.startsWith("p:") ? nomPays(c.lieu.slice(2)) : (d.lieux.get(c.lieu)?.nom || "lieu"));
   if (c.ac !== "tout") parts.push(c.ac === "masquer" ? "sans « " + etat.reglages.libelle_ac + " »" : etat.reglages.libelle_ac + " seulement");
+  if (c.admin !== "tout") parts.push(c.admin === "masquer" ? "sans administratif" : "administratif seulement");
   if (c.sources.length) parts.push(c.sources.map(libelleSource).join(" ou "));
   if (c.type !== "tout") parts.push(c.type === "video" ? "vidéos" : "photos seules");
   if (c.visages !== "tout") parts.push(c.visages === "avec" ? "avec visages" : "sans visage");
@@ -196,7 +282,7 @@ function majResume() {
 }
 
 function libelleSource(s) {
-  return s === "wa" ? "WhatsApp" : s === "autres" ? "autres appareils" : s.startsWith("tel:") ? "téléphone de " + s.slice(4) : s;
+  return s === "wa" ? "WhatsApp" : s === "autres" ? "autres appareils" : s.startsWith("tel:") ? "téléphone " + de(s.slice(4)) : s;
 }
 
 function majPuces() {
@@ -243,7 +329,6 @@ function choix(nom, valeur, options) {
 function ouvrirFiltres() {
   const d = deriver();
   const c = criteres;
-  const tel = Object.keys(etat.reglages.telephones || {});
   const evs = [...d.evenements.entries()].sort((a, b) => a[0].localeCompare(b[0], "fr"));
   // lieux regroupés par pays (la France d'abord, puis les pays les plus photographiés), localités par nombre de photos
   const pays = [...d.pays.entries()].sort((a, b) => (a[0] === "FR" ? -1 : b[0] === "FR" ? 1 : b[1] - a[1]));
@@ -255,12 +340,12 @@ function ouvrirFiltres() {
   const annees = [...new Set(etat.photos.map((p) => p.dt.slice(0, 4)).filter((a) => /^\d{4}$/.test(a)))].sort();
   const mois = (id, val) => el("input", { type: "month", id, value: val, min: annees[0] + "-01", max: annees.at(-1) + "-12" });
   $("#contenu-filtres").replaceChildren(
-    groupe("Période", el("div", { class: "ligne-champs" }, el("label", {}, "du ", mois("f-debut", c.debut)), el("label", {}, "au ", mois("f-fin", c.fin)))),
-    groupe(etat.reglages.libelle_ac, choix("f-ac", c.ac, [["tout", "Toutes"], ["masquer", "Masquer"], ["seul", "Seulement"]]),
-      el("p", { class: "petit" }, etat.reglages.description_ac)),
-    groupe("Provenance", el("div", { class: "choix" },
-      ...[["wa", "WhatsApp"], ...tel.map((t) => ["tel:" + t, "Téléphone de " + t]), ["autres", "Autres appareils"]].map(([v, lib]) =>
-        el("label", {}, el("input", { type: "checkbox", name: "f-src", value: v, checked: c.sources.includes(v) }), lib)))),
+    el("p", { class: "petit" }, "Chaque choix s'applique tout de suite. Les filtres principaux (année, téléphones, WhatsApp, « " + (etat.reglages.libelle_ac || "Photos à part")
+      + " », administratif) et la taille des vignettes sont dans le bandeau, sous la recherche."),
+    groupe("Période précise", el("div", { class: "ligne-champs" }, el("label", {}, "du ", mois("f-debut", c.debut)), el("label", {}, "au ", mois("f-fin", c.fin)))),
+    groupe("Autres appareils", el("label", {}, el("input", { type: "checkbox", name: "f-src", value: "autres", checked: c.sources.includes("autres") }),
+      "Photos d'autres appareils (ni les téléphones, ni WhatsApp)"),
+      el("p", { class: "petit" }, "S'ajoute aux provenances choisies dans le bandeau (l'une ou l'autre).")),
     groupe("Événement", el("select", { id: "f-ev" }, el("option", { value: "" }, "Tous"),
       ...evs.map(([k, E]) => el("option", { value: k, selected: c.evenement === k }, `${k} (${nf.format(E.n)})`)))),
     groupe("Lieu", el("select", { id: "f-lieu" }, el("option", { value: "" }, "Partout"), ...optionsLieux),
@@ -272,22 +357,33 @@ function ouvrirFiltres() {
   );
   if ($("#filtres").hidden) history.pushState("panneau", "");
   $("#filtres").hidden = false;
+  $("#compte-filtres").textContent = `${nf.format(liste.length)} ${liste.length > 1 ? "photos" : "photo"}`;
 }
 function lireFiltres() {
   const v = (s) => document.querySelector(s)?.value ?? "";
   const r = (n) => document.querySelector(`input[name="${n}"]:checked`)?.value;
   criteres.debut = v("#f-debut"); criteres.fin = v("#f-fin");
-  criteres.ac = r("f-ac"); criteres.visages = r("f-vis"); criteres.type = r("f-type");
+  criteres.visages = r("f-vis"); criteres.type = r("f-type");
   if (criteres.auto !== r("f-auto")) comptes = null;
   criteres.auto = r("f-auto");
-  criteres.sources = [...document.querySelectorAll('input[name="f-src"]:checked')].map((x) => x.value);
+  // les téléphones et WhatsApp viennent du bandeau : on les garde
+  criteres.sources = [...criteres.sources.filter((s) => s.startsWith("tel:") || s === "wa"),
+    ...[...document.querySelectorAll('input[name="f-src"]:checked')].map((x) => x.value)];
   criteres.evenement = v("#f-ev"); criteres.lieu = v("#f-lieu");
   criteres.quarantaine = $("#f-quar").checked;
 }
+// effet immédiat : chaque changement dans le panneau filtre la grille, le panneau reste ouvert
+$("#contenu-filtres").addEventListener("change", () => { lireFiltres(); rafraichirBientot(); });
 $("#btn-filtres").addEventListener("click", ouvrirFiltres);
 $("#btn-fermer-filtres").addEventListener("click", retour);
-$("#btn-appliquer").addEventListener("click", () => { lireFiltres(); retour(); rafraichir(); basculerOnglet("photos"); });
-$("#btn-effacer-filtres").addEventListener("click", () => { const noms = criteres.noms; criteres = { ...criteresVides(), noms }; comptes = null; ouvrirFiltres(); });
+$("#btn-appliquer").addEventListener("click", () => { retour(); basculerOnglet("photos"); });
+$("#btn-effacer-filtres").addEventListener("click", () => {
+  const noms = criteres.noms;
+  criteres = { ...criteresVides(), noms };
+  comptes = null;
+  rafraichir();
+  ouvrirFiltres();
+});
 
 // ------------------------------------------------------------------ menu
 $("#btn-menu").addEventListener("click", () => { majInfosMenu(); $("#menu").hidden = !$("#menu").hidden; });
@@ -401,7 +497,8 @@ async function ouvrir(i) {
     el("p", {}, el("b", {}, p.nom), " — ", pr.chemin.replace(/^Images\/?/, "") || "Images"),
     el("p", { class: "petit" }, [p.date ? (p.dsrc === "f" ? `Fichier modifié le ${p.date.replace("T", " à ")} (date de prise de vue inconnue)`
       : !p.dt ? `Date de l'appareil : ${p.date.replace("T", " à ")} (sans doute fausse)`
-      : `Prise le ${p.date.replace("T", " à ")}${p.dsrc === "n" ? " (d'après le nom du fichier)" : ""}`) : "", p.app, pr.wa ? "WhatsApp" : null, pr.tel ? "téléphone de " + pr.tel : null, pr.ac ? etat.reglages.libelle_ac : null].filter(Boolean).join(" · ")),
+      : `Prise le ${p.date.replace("T", " à ")}${p.dsrc === "n" ? " (d'après le nom du fichier)" : ""}`) : "", p.app, pr.wa ? "WhatsApp" : null, pr.tel ? "téléphone " + de(pr.tel) : null, pr.ac ? etat.reglages.libelle_ac : null,
+      pr.admin === "document" ? "document" : pr.admin === "capture" ? "capture d'écran" : null].filter(Boolean).join(" · ")),
     lieu ? el("p", { class: "petit" }, `Lieu : ${libelle(lieu)} (${p.lat.toFixed(4)}, ${p.lon.toFixed(4)})`) : null,
     el("p", {}, el("button", { onclick: () => ouvrirOneDrive(p.id) }, p.ty === "v" ? "Lire dans OneDrive" : "Ouvrir dans OneDrive")),
   ].filter(Boolean));
