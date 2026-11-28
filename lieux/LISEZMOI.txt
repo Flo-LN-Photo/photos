@@ -1,0 +1,13 @@
+villes.json.gz — localités de plus de 1 000 habitants du monde entier, pour nommer hors ligne les lieux des photos.
+
+Source : GeoNames (https://www.geonames.org), fichier https://download.geonames.org/export/dump/cities1000.zip,
+téléchargé le 2026-11-28 (version du serveur : 28/11/2026 02:57 GMT).
+GeoNames ne publie pas d'empreinte ; SHA-256 du fichier reçu :
+  cities1000.zip   9DDE45D339E8B84D40EB0558269820432EA1237CFE8FD0C50C9F57E86F8C5269
+
+Licence : Creative Commons Attribution 4.0 (CC BY 4.0) — l'application cite la source dans son menu.
+
+Transformation (scripts\lieux.py) : nom, latitude et longitude (4 décimales), pays, code de région ; quartiers et
+lieux historiques, abandonnés ou détruits écartés ; arrondissements des trois villes françaises qui en ont nommés
+comme la ville. Le monde entier est gardé, pour que ce fichier publié ne révèle rien des lieux où la famille est allée :
+le lieu de chaque photo est calculé sur l'appareil, et le résultat ne quitte pas l'appareil ni OneDrive.
