@@ -1,0 +1,189 @@
+// Données de l'outil : base exportée du catalogue (dossier d'application OneDrive), mise à jour par « delta »,
+// réglages des filtres. Copie locale dans IndexedDB pour démarrer vite et hors ligne.
+import { graph, lireJsonAppli } from "./graph.js";
+import * as cache from "./stockage.js";
+import { chargerLieux } from "./lieux.js";
+
+const REGLAGES_DEFAUT = {
+  telephones: {},            // { "Prénom": ["motif du modèle d'appareil", …] }
+  foyer: [],                 // noms des personnes du foyer (règle des photos « à part »)
+  dossiers_ac: [],           // dossiers dont les photos sans personne du foyer sont « à part »
+  libelle_ac: "Photos à part",
+  description_ac: "Photos des dossiers choisis dans les réglages, sans personne du foyer.",
+  evenements_niveau2: [],    // dossiers dont les sous-dossiers sont des événements
+  whatsapp: "(^|[^0-9A-Za-z])(IMG|VID)-\\d{8}-WA\\d+",
+};
+
+export const etat = {
+  version: null, racine: null, delta: null,
+  photos: [],                // objets photo, triés du plus récent au plus ancien
+  parId: new Map(),
+  dossiers: new Map(),       // id dossier -> [nom, id parent]
+  visages: new Map(),        // contenu -> [visage]
+  noms: [], speciaux: new Set(),
+  reglages: { ...REGLAGES_DEFAUT },
+  majLe: null,
+};
+
+// ------------------------------------------------------------------ chemins des dossiers
+const memoChemin = new Map();
+export function cheminDossier(id) {
+  if (memoChemin.has(id)) return memoChemin.get(id);
+  const d = etat.dossiers.get(id);
+  const c = !d ? "?" : (!d[1] || id === etat.racine) ? d[0] : cheminDossier(d[1]) + "/" + d[0];
+  memoChemin.set(id, c);
+  return c;
+}
+
+// ------------------------------------------------------------------ construction en mémoire
+function photoDepuisBase(p, dossierIds, appareils) {
+  return { id: p[0], dos: dossierIds[p[1]], nom: p[2], date: p[3] || "", dsrc: p[4], app: p[5] >= 0 ? appareils[p[5]] : null,
+    lat: p[6], lon: p[7], w: p[8], h: p[9], ty: p[10], taille: p[11], c: p[12], q: !!p[13] };
+}
+
+function photoDepuisOneDrive(it) {
+  const ph = it.photo || {}, loc = it.location || {}, im = it.image || it.video || {};
+  let date = (ph.takenDateTime || "").slice(0, 19), dsrc = "o";
+  if (!date) {
+    const m = it.name.match(/(?<!\d)((?:19|20)\d\d)[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])(?:[-_. ]?([01]\d|2[0-3])[-_.h]?([0-5]\d)[-_.m]?([0-5]\d))?(?!\d)/);
+    if (m) { date = `${m[1]}-${m[2]}-${m[3]}T${m[4] || "12"}:${m[5] || "00"}:${m[6] || "00"}`; dsrc = "n"; }
+    else { date = (it.fileSystemInfo?.lastModifiedDateTime || it.createdDateTime || "").slice(0, 19); dsrc = "f"; }
+  }
+  const app = [ph.cameraMake, ph.cameraModel].filter(Boolean).join(" ") || null;
+  const ty = it.video || (it.file?.mimeType || "").startsWith("video/") ? "v" : "i";
+  return { id: it.id, dos: it.parentReference?.id, nom: it.name, date, dsrc, app, lat: loc.latitude ?? null, lon: loc.longitude ?? null,
+    w: im.width, h: im.height, ty, taille: it.size, c: -1, q: false };
+}
+
+// Date servant au tri, aux mois et aux filtres : vide si elle n'est pas fiable (date du fichier, c'est-à-dire
+// souvent celle de la copie sur OneDrive, ou date dans le futur : horloge d'appareil mal réglée).
+// La date d'origine reste affichée dans la visionneuse.
+function dateDeTri(p, limite) {
+  return p.dsrc === "f" || !p.date || p.date > limite ? "" : p.date;
+}
+
+function construire(brut) {
+  const { base, vis, dos, ajouts, supprimes } = brut;
+  const limite = new Date(Date.now() + 2 * 86400e3).toISOString().slice(0, 19);
+  etat.version = base.version; etat.racine = base.racine; etat.delta = brut.delta || base.delta;
+  etat.dossiers = new Map(Object.entries(dos.dossiers));
+  for (const [id, d] of Object.entries(brut.dossiersMaj || {})) d ? etat.dossiers.set(id, d) : etat.dossiers.delete(id);
+  memoChemin.clear();
+  const dossierIds = base.dossiers.map((d) => d[1]);
+  const sup = new Set(supprimes || []);
+  const parId = new Map();
+  for (const p of base.photos) if (!sup.has(p[0])) parId.set(p[0], photoDepuisBase(p, dossierIds, base.appareils));
+  for (const it of Object.values(ajouts || {})) {
+    const ancien = parId.get(it.id);
+    const n = photoDepuisOneDrive(it);
+    if (ancien) { n.c = ancien.c; if (ancien.dsrc === "e") { n.date = ancien.date; n.dsrc = "e"; } n.app ||= ancien.app; n.lat ??= ancien.lat; n.lon ??= ancien.lon; }
+    parId.set(it.id, n);
+  }
+  etat.parId = parId;
+  for (const p of parId.values()) p.dt = dateDeTri(p, limite);
+  // du plus récent au plus ancien ; les dates inconnues à la fin
+  etat.photos = [...parId.values()].sort((a, b) => (a.dt === b.dt ? (a.nom < b.nom ? -1 : 1) : !a.dt ? 1 : !b.dt ? -1 : a.dt < b.dt ? 1 : -1));
+  etat.noms = vis.noms;
+  etat.speciaux = new Set(vis.speciaux);
+  const V = new Map();
+  for (const v of vis.visages) {
+    const f = { id: v[0], c: v[1], b: [v[2], v[3], v[4], v[5]], nom: v[17] >= 0 ? vis.noms[v[17]] : null, manuel: v[18], valide: v[19],
+      auto: v[20] >= 0 ? vis.noms[v[20]] : null, proba: v[21], niveau: v[22], doublon: v[23] };
+    if (!V.has(f.c)) V.set(f.c, []);
+    V.get(f.c).push(f);
+  }
+  etat.visages = V;
+  etat.majLe = brut.majLe || base.cree;
+  etat._brut = brut;
+}
+
+// ------------------------------------------------------------------ chargement
+export async function charger(progres = () => {}) {
+  // liste des localités (fichier public de l'application, mis en cache) : en parallèle, facultative
+  const lieux = chargerLieux().catch((e) => console.warn("noms de lieux indisponibles", e));
+  let brut = await cache.lire("brut");
+  let actuelle = null;
+  try { actuelle = (await lireJsonAppli("base/actuelle.json")).donnees; } catch (e) {
+    if (!brut) throw new Error("Données de l'outil introuvables dans OneDrive (export pas encore fait ?) — " + e.message);
+  }
+  if (!brut || (actuelle && actuelle.version !== brut.base.version) || (actuelle && actuelle.cree !== brut.base.cree)) {
+    brut = await telechargerBase(actuelle.version, progres);
+  }
+  construire(brut);
+  await chargerReglages();
+  await lieux;
+  return etat;
+}
+
+export async function telechargerBase(version, progres = () => {}) {
+  progres("Téléchargement de la liste des photos…");
+  const base = (await lireJsonAppli(`base/${version}/photos.json.gz`, { gz: true })).donnees;
+  progres("Téléchargement des visages…");
+  const vis = (await lireJsonAppli(`base/${version}/visages.json.gz`, { gz: true })).donnees;
+  const dos = (await lireJsonAppli(`base/${version}/dossiers.json.gz`, { gz: true })).donnees;
+  const brut = { base, vis, dos, ajouts: {}, supprimes: [], dossiersMaj: {}, delta: base.delta, majLe: base.cree };
+  progres("Enregistrement sur l'appareil…");
+  await cache.ecrire("brut", brut);
+  return brut;
+}
+
+export async function chargerReglages() {
+  try {
+    const r = await lireJsonAppli("reglages.json");
+    etat.reglages = { ...REGLAGES_DEFAUT, ...r.donnees };
+    etat.reglagesETag = r.eTag;
+    await cache.ecrire("reglages", etat.reglages);
+  } catch {
+    etat.reglages = { ...REGLAGES_DEFAUT, ...((await cache.lire("reglages")) || {}) };
+  }
+}
+
+// ------------------------------------------------------------------ synchronisation (delta)
+const CHAMPS = "id,name,size,file,folder,photo,location,image,video,parentReference,deleted,fileSystemInfo,createdDateTime";
+
+export async function synchroniser(progres = () => {}) {
+  const brut = etat._brut;
+  let url = brut.delta, n = 0, pages = 0, complet = false;
+  const vus = new Set();
+  for (;;) {
+    let r;
+    try { r = await graph(url); }
+    catch (e) {
+      if (e.status === 410 && !complet) {   // jeton delta expiré : nouvelle énumération complète
+        complet = true; url = `/me/drive/items/${etat.racine}/delta?$select=${CHAMPS}`; vus.clear(); continue;
+      }
+      throw e;
+    }
+    for (const it of r.value || []) {
+      vus.add(it.id);
+      if (it.deleted) {
+        if (brut.ajouts[it.id]) delete brut.ajouts[it.id];
+        if (etat.dossiers.has(it.id)) brut.dossiersMaj[it.id] = null;
+        else brut.supprimes.push(it.id);
+        n++;
+      } else if (it.folder) {
+        if (it.id !== etat.racine) brut.dossiersMaj[it.id] = [it.name, it.parentReference?.id];
+      } else if (it.file) {
+        const mime = it.file.mimeType || "";
+        if (!(it.image || it.video || it.photo || mime.startsWith("image/") || mime.startsWith("video/"))) continue;
+        const connu = etat.parId.get(it.id);
+        // un élément connu revient dans le delta s'il a changé (déplacé, renommé, modifié)
+        if (!connu || connu.dos !== it.parentReference?.id || connu.nom !== it.name || connu.taille !== it.size) {
+          brut.ajouts[it.id] = it;
+          n++;
+        }
+      }
+    }
+    pages++;
+    if (pages % 10 === 0) progres(`Synchronisation… ${pages} pages`);
+    if (r["@odata.nextLink"]) url = r["@odata.nextLink"];
+    else { brut.delta = r["@odata.deltaLink"]; break; }
+  }
+  if (complet) {  // ce qui n'a pas été revu n'existe plus
+    for (const id of etat.parId.keys()) if (!vus.has(id)) brut.supprimes.push(id);
+  }
+  brut.majLe = new Date().toISOString().slice(0, 19);
+  await cache.ecrire("brut", brut);
+  construire(brut);
+  return n;
+}
