@@ -51,6 +51,20 @@ export async function lot(requetes) {
   return sorties;
 }
 
+// Requêtes quelconques groupées par 20 : [{ method, url, body? }] -> [{ status, body }] dans le même ordre.
+export async function lotRequetes(requetes) {
+  const sorties = new Array(requetes.length);
+  for (let i = 0; i < requetes.length; i += 20) {
+    const part = requetes.slice(i, i + 20).map((q, k) => ({
+      id: String(i + k), method: q.method, url: q.url,
+      ...(q.body !== undefined ? { body: q.body, headers: { "Content-Type": "application/json" } } : {}),
+    }));
+    const r = await graph("/$batch", { method: "POST", body: { requests: part } });
+    for (const rep of r.responses) sorties[+rep.id] = { status: rep.status, body: rep.body };
+  }
+  return sorties;
+}
+
 // Contenu d'un fichier du dossier d'application (via son adresse de téléchargement temporaire).
 export async function lireFichierAppli(chemin) {
   // « select » sans « $ » : avec « $select », OneDrive personnel omet l'adresse de téléchargement (vérifié le 2026-11-28)

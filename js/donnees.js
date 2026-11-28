@@ -75,6 +75,7 @@ function construire(brut) {
   const parId = new Map();
   for (const p of base.photos) if (!sup.has(p[0])) parId.set(p[0], photoDepuisBase(p, dossierIds, base.appareils));
   for (const it of Object.values(ajouts || {})) {
+    if (sup.has(it.id)) continue;
     const ancien = parId.get(it.id);
     const n = photoDepuisOneDrive(it);
     if (ancien) { n.c = ancien.c; if (ancien.dsrc === "e") { n.date = ancien.date; n.dsrc = "e"; } n.app ||= ancien.app; n.lat ??= ancien.lat; n.lon ??= ancien.lon; }
@@ -153,6 +154,23 @@ export async function chargerReglages() {
   } catch {
     etat.reglages = { ...REGLAGES_DEFAUT, ...((await cache.lire("reglages")) || {}) };
   }
+}
+
+// ------------------------------------------------------------------ photos mises à la corbeille depuis l'outil
+// Retirées tout de suite de l'affichage (les autres appareils l'apprendront par le suivi des changements) ;
+// « Annuler » les remet après leur restauration dans OneDrive.
+export async function retirer(ids) {
+  const b = etat._brut;
+  b.supprimes = [...new Set([...b.supprimes, ...ids])];
+  await cache.ecrire("brut", b);
+  construire(b);
+}
+export async function remettre(ids) {
+  const b = etat._brut;
+  const r = new Set(ids);
+  b.supprimes = b.supprimes.filter((id) => !r.has(id));
+  await cache.ecrire("brut", b);
+  construire(b);
 }
 
 // ------------------------------------------------------------------ synchronisation (delta)

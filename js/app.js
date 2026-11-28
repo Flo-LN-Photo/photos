@@ -1,12 +1,14 @@
 // Interface : grille par mois (défilement virtuel), recherche par nom, filtres, visionneuse, personnes, événements.
 import * as auth from "./auth.js";
 import { CONFIG } from "./config.js";
-import { etat, charger, synchroniser, telechargerBase } from "./donnees.js";
+import { etat, charger, synchroniser, telechargerBase, retirer, remettre } from "./donnees.js";
+import { mettreALaCorbeille, restaurer } from "./suppression.js";
 import { deriver, filtrer, criteresVides, comptesPersonnes, nomsDe, invalider } from "./filtres.js";
 import * as mini from "./miniatures.js";
 import { graph } from "./graph.js";
 import * as cache from "./stockage.js";
 import { attribution, libelle, nomPays } from "./lieux.js";
+import * as envoi from "./ecran-envoi.js";
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...enfants) => {
@@ -136,7 +138,7 @@ function dessiner() {
     const L = lignes[k];
     if (!L.titre) for (let i = L.debut; i < L.fin; i++) idsVisibles.push(liste[i].id);
     if (rendues.has(k)) continue;
-    const e = L.titre ? el("div", { class: "titre-mois" }, L.titre) : ligneElement(L);
+    const e = L.titre ? el("div", { class: "titre-mois", onclick: () => choisirMois(k) }, L.titre) : ligneElement(L);
     e.style.transform = `translateY(${L.y}px)`;
     e.style.height = L.h + "px";
     grille.append(e);
@@ -150,8 +152,27 @@ function ligneElement(L) {
   const e = el("div", { class: "ligne" });
   for (let i = L.debut; i < L.fin; i++) {
     const p = liste[i];
-    const c = el("button", { class: "vignette" + (p.ty === "v" ? " video" : ""), style: `width:${cote}px;height:${cote}px`, "aria-label": p.nom });
-    c.addEventListener("click", () => ouvrir(i));
+    const c = el("button", { class: "vignette" + (p.ty === "v" ? " video" : "") + (selection.has(p.id) ? " choisie" : ""),
+      style: `width:${cote}px;height:${cote}px`, "aria-label": p.nom, "data-id": p.id });
+    const coche = el("span", { class: "coche", "aria-hidden": "true" });
+    coche.addEventListener("click", (ev) => { ev.stopPropagation(); basculerChoix(p.id); });   // case à cocher (souris)
+    c.append(coche);
+    c.addEventListener("click", () => {
+      if (appuiLongFait) { appuiLongFait = false; return; }
+      if (modeSelection) basculerChoix(p.id); else ouvrir(i);
+    });
+    // appui long (téléphone) : entre en sélection
+    c.addEventListener("pointerdown", (ev) => {
+      if (ev.pointerType !== "touch") return;
+      const x0 = ev.clientX, y0 = ev.clientY;
+      const t = setTimeout(() => { appuiLongFait = true; navigator.vibrate?.(25); basculerChoix(p.id); }, 500);
+      const annuler = () => { clearTimeout(t); c.removeEventListener("pointerup", annuler); c.removeEventListener("pointercancel", annuler); c.removeEventListener("pointermove", bouge); };
+      const bouge = (m) => { if (Math.hypot(m.clientX - x0, m.clientY - y0) > 10) annuler(); };
+      c.addEventListener("pointerup", annuler);
+      c.addEventListener("pointercancel", annuler);
+      c.addEventListener("pointermove", bouge);
+    });
+    c.addEventListener("contextmenu", (ev) => { if (modeSelection || appuiLongFait) ev.preventDefault(); });
     const deja = mini.connue(p.id);
     if (deja) c.style.backgroundImage = `url("${deja}")`;
     else if (deja === undefined) mini.demander(p.id, (u) => { if (u) c.style.backgroundImage = `url("${u}")`; else c.classList.add("sans"); });
@@ -160,6 +181,113 @@ function ligneElement(L) {
   }
   return e;
 }
+
+// ------------------------------------------------------------------ sélection (cases à cocher, appui long)
+const selection = new Set();
+let modeSelection = false, appuiLongFait = false;
+function basculerChoix(id) {
+  if (selection.has(id)) selection.delete(id); else selection.add(id);
+  if (selection.size && !modeSelection) entrerSelection();
+  majSelection();
+}
+function entrerSelection() {
+  modeSelection = true;
+  history.pushState("panneau", "");
+  document.body.classList.add("selection");
+}
+function sortirSelection() {
+  modeSelection = false;
+  selection.clear();
+  document.body.classList.remove("selection");
+  majSelection();
+}
+function majSelection() {
+  $("#barre-selection").hidden = !modeSelection;
+  $("#barre").hidden = modeSelection;
+  $("#nb-selection").textContent = `${nf.format(selection.size)} ${selection.size > 1 ? "photos choisies" : "photo choisie"}`;
+  $("#btn-envoyer-sel").disabled = $("#btn-supprimer-sel").disabled = !selection.size;
+  for (const v of grille.querySelectorAll(".vignette")) v.classList.toggle("choisie", selection.has(v.dataset.id));
+}
+// en sélection, toucher le titre d'un mois choisit (ou retire) tout le mois
+function choisirMois(k) {
+  if (!modeSelection) return;
+  const ids = [];
+  for (let j = k + 1; j < lignes.length && !lignes[j].titre; j++) for (let i = lignes[j].debut; i < lignes[j].fin; i++) ids.push(liste[i].id);
+  const tous = ids.every((id) => selection.has(id));
+  for (const id of ids) tous ? selection.delete(id) : selection.add(id);
+  majSelection();
+}
+$("#btn-fin-selection").addEventListener("click", retour);
+
+// ------------------------------------------------------------------ confirmation et message
+function confirmer({ titre, texte, bouton }) {
+  const d = $("#confirmation");
+  $("#conf-titre").textContent = titre;
+  $("#conf-texte").textContent = texte;
+  $("#conf-oui").textContent = bouton;
+  d.showModal();
+  return new Promise((ok) => {
+    const fin = (v) => { d.close(); $("#conf-oui").onclick = $("#conf-non").onclick = null; ok(v); };
+    $("#conf-oui").onclick = () => fin(true);
+    $("#conf-non").onclick = () => fin(false);
+    d.oncancel = () => fin(false);
+  });
+}
+let minuterieToast = null;
+function message(texte, bouton, action, duree = 12000) {
+  $("#toast-texte").textContent = texte;
+  const b = $("#toast-bouton");
+  b.hidden = !bouton;
+  b.textContent = bouton || "";
+  b.onclick = bouton ? () => { $("#toast").hidden = true; action(); } : null;
+  $("#toast").hidden = false;
+  clearTimeout(minuterieToast);
+  minuterieToast = setTimeout(() => { $("#toast").hidden = true; }, duree);
+}
+
+// ------------------------------------------------------------------ mise à la corbeille de OneDrive
+async function supprimer(ids) {
+  if (!ids.length) return false;
+  const n = ids.length;
+  const ok = await confirmer({
+    titre: n > 1 ? `Mettre ${nf.format(n)} photos à la corbeille ?` : "Mettre cette photo à la corbeille ?",
+    texte: (n > 1 ? "Elles partent" : "Elle part") + " dans la corbeille de OneDrive, où " + (n > 1 ? "elles restent récupérables" : "elle reste récupérable")
+      + " pendant 30 jours. Elle" + (n > 1 ? "s disparaîtront" : " disparaîtra") + " aussi des autres appareils.",
+    bouton: "Mettre à la corbeille",
+  });
+  if (!ok) return false;
+  message(`Mise à la corbeille de ${nf.format(n)} ${n > 1 ? "photos" : "photo"}…`, null, null, 60000);
+  let r;
+  try { r = await mettreALaCorbeille(ids); } catch (e) { message("Suppression impossible : " + e.message); return false; }
+  await retirer(r.ok);
+  invalider(); comptes = null;
+  rafraichir(true);
+  const texte = `${nf.format(r.ok.length)} ${r.ok.length > 1 ? "photos mises" : "photo mise"} à la corbeille de OneDrive`
+    + (r.echecs.length ? ` ; ${r.echecs.length} n'ont pas pu l'être` : "") + ".";
+  message(texte, "Annuler", async () => {
+    message("Restauration…", null, null, 60000);
+    const s = await restaurer(r.ok).catch((e) => ({ ok: [], echecs: r.ok, erreur: e }));
+    await remettre(s.ok);
+    invalider(); comptes = null;
+    rafraichir(true);
+    message(s.echecs.length ? `${s.ok.length} restaurées, ${s.echecs.length} à restaurer depuis la corbeille de OneDrive.` : "Photos restaurées.");
+  });
+  return true;
+}
+$("#btn-supprimer-sel").addEventListener("click", async () => {
+  if (await supprimer([...selection])) retour();   // quitte la sélection
+});
+$("#btn-supprimer-vis").addEventListener("click", async () => {
+  if (courant < 0) return;
+  const p = liste[courant], i = courant;
+  if (!(await supprimer([p.id]))) return;
+  // la visionneuse passe à la photo suivante (la liste vient d'être recalculée sans elle)
+  if (liste.length) ouvrir(Math.min(i, liste.length - 1)); else retour();
+});
+$("#btn-envoyer-sel").addEventListener("click", () => {
+  const photos = liste.filter((p) => selection.has(p.id));
+  envoi.ouvrirEnvoiLot(photos);
+});
 
 let attenteDessin = false;
 conteneur.addEventListener("scroll", () => {
@@ -518,17 +646,29 @@ window.addEventListener("resize", placerCadres);
 function fermer() { $("#visionneuse").hidden = true; courant = -1; }
 // Visionneuse et filtres occupent une entrée d'historique : le bouton « retour » d'Android les ferme
 // au lieu de quitter l'application ; les boutons de fermeture reviennent aussi en arrière.
+// Ferme le panneau le plus haut (un seul à la fois) : envoi, visionneuse, filtres, puis mode sélection.
+function fermerHaut() {
+  if (envoi.ouvert()) { envoi.fermerEnvoi(); return true; }
+  if (envoi.lotOuvert()) { envoi.fermerEnvoiLot(); return true; }
+  if (!$("#visionneuse").hidden) { fermer(); return true; }
+  if (!$("#filtres").hidden) { $("#filtres").hidden = true; return true; }
+  if (modeSelection) { sortirSelection(); return true; }
+  return false;
+}
 function retour() {
   if (history.state === "panneau") history.back();
-  else { fermer(); $("#filtres").hidden = true; }
+  else fermerHaut();
 }
-window.addEventListener("popstate", () => { fermer(); $("#filtres").hidden = true; });
+window.addEventListener("popstate", fermerHaut);
 $("#btn-fermer-vis").addEventListener("click", retour);
+envoi.installer({ retour });
+$("#btn-envoyer-vis").addEventListener("click", () => { if (courant >= 0) envoi.ouvrirEnvoi(liste[courant]); });
 $("#btn-cadres").addEventListener("click", () => { cadres = !cadres; $("#vis-visages").hidden = !cadres; });
 $("#vis-prec").addEventListener("click", () => courant > 0 && ouvrir(courant - 1));
 $("#vis-suiv").addEventListener("click", () => courant < liste.length - 1 && ouvrir(courant + 1));
 document.addEventListener("keydown", (e) => {
   if ($("#visionneuse").hidden) return;
+  if (envoi.ouvert()) { if (e.key === "Escape") retour(); return; }
   if (e.key === "Escape") retour();
   if (e.key === "ArrowLeft") $("#vis-prec").click();
   if (e.key === "ArrowRight") $("#vis-suiv").click();
