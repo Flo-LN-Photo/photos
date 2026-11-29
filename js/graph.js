@@ -122,9 +122,91 @@ export async function lireJsonAppli(chemin, { gz = false } = {}) {
 
 // Écriture d'un fichier du dossier d'application. eTag : remplacement conditionnel (If-Match, 412 si quelqu'un a écrit
 // entre-temps) ; creation : n'écrit que si le fichier n'existe pas encore (409 sinon).
+// Au-delà de 4 Mo (journal d'un appareil qui a analysé beaucoup de photos), OneDrive exige une session d'envoi : même
+// règles (If-Match, ou création seulement si absent).
+const SIMPLE_MAX = 4 * 1024 * 1024;
 export async function ecrireFichierAppli(chemin, contenu, eTag, { creation = false } = {}) {
+  const blob = contenu instanceof Blob ? contenu : new Blob([contenu]);
+  const adresse = `/me/drive/special/approot:/${encodeURI(chemin)}:`;
+  if (blob.size > SIMPLE_MAX) {
+    return envoyerParSession(adresse, blob, { comportement: eTag ? "replace" : creation ? "fail" : "replace", eTag });
+  }
   const entetes = { "Content-Type": "application/octet-stream" };
   if (eTag) entetes["If-Match"] = eTag;
   const condition = !eTag && creation ? "?@microsoft.graph.conflictBehavior=fail" : "";
-  return graph(`/me/drive/special/approot:/${encodeURI(chemin)}:/content${condition}`, { method: "PUT", body: new Blob([contenu]), headers: entetes });
+  return graph(`${adresse}/content${condition}`, { method: "PUT", body: blob, headers: entetes });
+}
+
+// ------------------------------------------------------------------ fichiers hors du dossier d'application
+// (albums préparés, copies de vidéos coupées) : jamais d'écrasement d'un fichier existant (« rename » ou « fail »).
+
+// Envoi en session (fichiers > 4 Mo, ou dont le contenu arrive par morceaux). adresse : « /me/drive/items/<id>:/<nom>: »
+// ou « /me/drive/special/approot:/<chemin>: ». source : Blob, ou { taille, lire(debut, fin) -> Promise<Uint8Array|Blob> }.
+// Morceaux de 10 Mo (multiple de 320 Kio, exigé par OneDrive). progres(envoyes, total).
+const MORCEAU = 320 * 1024 * 32;
+export async function envoyerParSession(adresse, source, { comportement = "rename", eTag = null, progres = null, signal = null } = {}) {
+  const taille = source instanceof Blob ? source.size : source.taille;
+  const lire = source instanceof Blob ? (a, b) => Promise.resolve(source.slice(a, b)) : source.lire;
+  const s = await graph(`${adresse}/createUploadSession`, { method: "POST", rejouable: false,
+    body: { item: { "@microsoft.graph.conflictBehavior": comportement } }, headers: eTag ? { "If-Match": eTag } : {} });
+  const url = s.uploadUrl;
+  if (!/^https:\/\/[^/]+\.(onedrive\.com|1drv\.com|microsoftpersonalcontent\.com|sharepoint\.com|live\.com)\//.test(url || "")) throw new Error("Adresse d'envoi inattendue.");
+  try {
+    for (let debut = 0; debut < taille; debut += MORCEAU) {
+      if (signal?.aborted) throw new DOMException("Envoi annulé.", "AbortError");
+      const fin = Math.min(taille, debut + MORCEAU);
+      const morceau = await lire(debut, fin);
+      for (let essai = 0; ; essai++) {
+        let r;
+        try {
+          // adresse d'envoi pré-autorisée : jamais de jeton (comme les adresses de téléchargement)
+          r = await fetch(url, { method: "PUT", headers: { "Content-Range": `bytes ${debut}-${fin - 1}/${taille}` }, body: morceau, signal: AbortSignal.timeout(120000) });
+        } catch (e) { if (essai < 3) { await attendre(3000 * (essai + 1)); continue; } throw e; }
+        if (SURCHARGE.has(r.status) && essai < 5) { await attendre(Math.min(60, +(r.headers.get("Retry-After") || 5)) * 1000); continue; }
+        if (!r.ok) throw Object.assign(new Error(`OneDrive a refusé l'envoi (${r.status})`), { status: r.status });
+        progres?.(fin, taille);
+        if (fin >= taille) return r.status === 200 || r.status === 201 ? r.json() : {};
+        break;
+      }
+    }
+  } catch (e) {
+    fetch(url, { method: "DELETE" }).catch(() => {});   // session abandonnée : OneDrive la libère
+    throw e;
+  }
+  return {};
+}
+
+// Dossier « chemin » à la racine du OneDrive (« Albums/Été 2026 »), créé au besoin, dossier par dossier.
+export async function dossierRacine(chemin) {
+  let parent = await graph("/me/drive/root?select=id");
+  for (const nom of chemin.split("/").filter(Boolean)) {
+    try {
+      parent = await graph(`/me/drive/items/${parent.id}:/${encodeURIComponent(nom)}?select=id,name,webUrl,folder`);
+      if (!parent.folder) throw Object.assign(new Error(`« ${nom} » existe déjà et n'est pas un dossier.`), { status: 409 });
+    } catch (e) {
+      if (e.status !== 404) throw e;
+      parent = await graph(`/me/drive/items/${parent.id}/children`, { method: "POST", rejouable: false,
+        body: { name: nom, folder: {}, "@microsoft.graph.conflictBehavior": "fail" } });
+    }
+  }
+  return parent;
+}
+
+// Petit fichier (≤ 4 Mo) dans un dossier, sans écraser : un nom déjà pris est renommé par OneDrive.
+export function envoyerPetit(dossierId, nom, blob) {
+  return graph(`/me/drive/items/${dossierId}:/${encodeURIComponent(nom)}:/content?@microsoft.graph.conflictBehavior=rename`,
+    { method: "PUT", body: blob, headers: { "Content-Type": "application/octet-stream" }, rejouable: false });
+}
+
+// Copie côté OneDrive (rien ne transite par l'appareil) ; OneDrive la fait en arrière-plan.
+export function copierDansDossier(id, dossierId, nom) {
+  return graph(`/me/drive/items/${id}/copy?@microsoft.graph.conflictBehavior=rename`, { method: "POST", brut: true, rejouable: false,
+    body: { parentReference: { id: dossierId }, name: nom } });
+}
+
+// Adresse de téléchargement temporaire d'un fichier (lecture sans jeton, plages d'octets acceptées).
+export async function adresseFichier(id) {
+  const it = await graph(`/me/drive/items/${id}?select=id,name,size,parentReference,@microsoft.graph.downloadUrl`);
+  if (!it["@microsoft.graph.downloadUrl"]) throw new Error("adresse de téléchargement absente");
+  return it;
 }

@@ -14,6 +14,9 @@ import * as R from "./reconnaissance.js";
 import * as ecranConfirmer from "./ecran-confirmer.js";
 import * as carteVue from "./carte.js";
 import { apresConstruction } from "./donnees.js";
+import * as idees from "./idees.js";
+import * as albums from "./ecran-albums.js";
+import * as video from "./video.js";
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...enfants) => {
@@ -106,6 +109,7 @@ async function demarrer() {
   montrer("#appli");
   rafraichir();
   synchroniserDiscret();
+  albums.charger().catch((e) => console.warn("albums", e));   // paniers d'album (fichier partagé dans OneDrive)
   // reconnaissance des nouvelles photos : journaux des appareils, puis analyse de ce qui reste (jamais avant : des
   // photos déjà analysées par un autre appareil seraient refaites)
   J.charger().then(async () => {
@@ -128,9 +132,10 @@ let echecsParPhoto = {};   // id -> nombre de sessions en échec (IndexedDB « e
 const impossibles = () => Object.values(echecsParPhoto).filter((n) => n >= ECHECS_MAX).length;
 const coupure = (e) => !navigator.onLine || ["TypeError", "TimeoutError", "AbortError"].includes(e?.name) || [0, 429, 503, 504].includes(e?.status);
 const TELEPHONE = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
-// Par défaut, seul le PC analyse les nouvelles photos (sur téléphone : 210 Mo de modèles, mémoire, batterie, données) ;
-// les téléphones reçoivent le résultat par les journaux.
-const ANALYSE_DEFAUT = TELEPHONE ? "jamais" : "wifi";
+// Par défaut (depuis le 2026-11-29) : le PC analyse en Wi-Fi ; le téléphone seulement en Wi-Fi ET en charge (la nuit, en
+// général), car le PC est souvent éteint et, avec « jamais », aucune photo récente n'était nommée. Le réglage choisi
+// dans le menu est gardé sur l'appareil. Les résultats passent d'un appareil à l'autre par les journaux.
+const ANALYSE_DEFAUT = TELEPHONE ? "wifi-charge" : "wifi";
 const reglageAnalyse = () => { try { return localStorage.getItem("pf.analyse") || ANALYSE_DEFAUT; } catch { return ANALYSE_DEFAUT; } };
 let batterie = null;
 navigator.getBattery?.().then((b) => { batterie = b; b.addEventListener("chargingchange", () => analyseFond()); }).catch(() => {});
@@ -148,8 +153,33 @@ function majConfirmer() {
   const n = ecranConfirmer.nombre();
   $("#onglet-confirmer").hidden = !n && !$("#onglet-confirmer").classList.contains("actif");
   $("#nb-confirmer").textContent = n ? String(n) : "";
+  majEtatReco();
 }
-function etatAnalyse(t) { $("#etat-analyse").textContent = t; }
+function etatAnalyse(t) { $("#etat-analyse").textContent = t; texteAnalyse = t; majEtatReco(); }
+// État de la reconnaissance, visible sous le résumé (et plus seulement dans le menu) : photos récentes pas encore
+// analysées, analyse en cours, visages à confirmer (retour du 2026-11-29 : « aucune reconnaissance vue »).
+let texteAnalyse = "", recoMasque = false;
+function nonAnalysees() {
+  return journauxLus ? etat.photos.filter((p) => !p.cat && p.ty === "i" && !p.q && !J.dejaAnalysee(p.id) && (echecsParPhoto[p.id] || 0) < ECHECS_MAX).length : 0;
+}
+function majEtatReco() {
+  const zone = $("#etat-reco");
+  if (!zone || recoMasque || !journauxLus) { if (zone) zone.hidden = true; return; }
+  const n = nonAnalysees(), c = ecranConfirmer.nombre();
+  const parts = [];
+  if (analyseEnCours && texteAnalyse) parts.push(texteAnalyse.replace(/^Analyse des nouvelles photos/, "Analyse des visages"));
+  else if (n) {
+    const pause = conditionsAnalyse();
+    parts.push(`Visages de ${pluriel(n, "photo récente", "photos récentes")} pas encore analysés`
+      + (reglageAnalyse() === "jamais" ? " (faite par le PC ; possible ici : menu ⋮)" : pause ? ` (${pause.replace(/^Analyse en pause : /, "").replace(/\.$/, "")})` : ""));
+  }
+  if (c) parts.push(pluriel(c, "visage à confirmer", "visages à confirmer"));
+  zone.hidden = !parts.length;
+  if (!parts.length) return;
+  zone.replaceChildren(parts.join(" · "),
+    ...(c ? [el("button", { onclick: () => ouvrirOnglet("confirmer") }, "Voir")] : []),
+    el("button", { "aria-label": "Masquer", title: "Masquer jusqu'à la prochaine ouverture", onclick: () => { recoMasque = true; zone.hidden = true; majFrise(); } }, "✕"));
+}
 function bilanEchecs() {
   const a = impossibles(), r = [...echouees].filter((id) => (echecsParPhoto[id] || 0) < ECHECS_MAX).length;
   return (r ? ` ; ${pluriel(r, "photo à réessayer plus tard", "photos à réessayer plus tard")}` : "")
@@ -221,6 +251,10 @@ ecranConfirmer.installer({
   annoncer: (texte, annuler) => message(texte, "Annuler", annuler, 15000),
   confirmer,
 });
+// Boîte à idées, albums, lecteur vidéo : modules à part, qui reçoivent les outils de l'interface.
+idees.installer({ message, messageErreur, retour });
+albums.installer({ message, messageErreur, confirmer, retour, ouvrirDans, estOuvert: () => ongletCourant === "albums" });
+video.installer({ message, messageErreur, confirmer, synchroniser: () => synchroniserDiscret() });
 $("#reglage-analyse").addEventListener("change", (e) => {
   try { localStorage.setItem("pf.analyse", e.target.value); } catch { /* rien */ }
   analyseFond();
@@ -278,7 +312,7 @@ function changerTaille(t) {
   if (!TAILLES[t] || t === taille) return;
   taille = t;
   try { localStorage.setItem("pf.taille", t); } catch { /* rien */ }
-  const r = premierVisible(); miseEnPage(); viderRendu(); allerA(r);
+  const r = premierVisible(); miseEnPage(); viderRendu(); allerA(r); majFrise();
 }
 
 function miseEnPage() {
@@ -300,7 +334,83 @@ function miseEnPage() {
     ligne.fin = i + 1;
   }
   grille.style.height = y + "px";
+  hauteurGrille = y;
 }
+
+// ------------------------------------------------------------------ frise chronologique (demande du 2026-11-29)
+// Sur le bord droit de la grille : les années, à la hauteur de leur premier mois ; un curseur suit le défilement ;
+// le faire glisser (ou toucher la frise) amène à la date, avec une bulle « mois année ». Au téléphone, elle ne capte
+// les touchers que pendant le défilement et un peu après (sinon elle gênerait les vignettes de droite).
+let hauteurGrille = 0;
+const frise = $("#frise"), friseCurseur = $("#frise-curseur"), friseBulle = $("#frise-bulle");
+const MARGE_FRISE = 14;
+const friseUtile = () => ongletCourant === "photos" && liste.length > 0 && hauteurGrille > conteneur.clientHeight * 3;
+function majFrise() {
+  const actif = friseUtile();
+  frise.hidden = !actif;
+  conteneur.classList.toggle("avec-frise", actif);
+  if (!actif) return;
+  const r = conteneur.getBoundingClientRect(), ra = $("#appli").getBoundingClientRect();
+  frise.style.top = r.top - ra.top + "px";
+  frise.style.height = r.height + "px";
+  const h = r.height - 2 * MARGE_FRISE, course = Math.max(1, hauteurGrille - conteneur.clientHeight);
+  const etiquettes = [];
+  let derniere = null, yPrec = -99;
+  for (const L of lignes) {
+    if (!L.titre) continue;
+    const an = /\d{4}$/.test(L.titre) ? L.titre.slice(-4) : "?";
+    if (an === derniere) continue;
+    derniere = an;
+    const y = MARGE_FRISE + Math.min(1, L.y / course) * h;
+    if (y - yPrec < 15) continue;   // années trop serrées : on n'écrit que celles qui tiennent
+    yPrec = y;
+    const e = el("span", {}, an === "?" ? "?" : an);
+    e.style.top = y + "px";
+    etiquettes.push(e);
+  }
+  $("#frise-annees").replaceChildren(...etiquettes);
+  majCurseurFrise();
+}
+function majCurseurFrise() {
+  if (frise.hidden) return;
+  const h = conteneur.clientHeight - 2 * MARGE_FRISE, course = Math.max(1, hauteurGrille - conteneur.clientHeight);
+  const y = MARGE_FRISE + Math.min(1, conteneur.scrollTop / course) * h;
+  friseCurseur.style.top = y + "px";
+  friseBulle.style.top = y + "px";
+}
+// mois de la première ligne visible (titre de mois le plus proche au-dessus)
+function moisVisible() {
+  const haut = conteneur.scrollTop;
+  let a = 0, b = lignes.length;
+  while (a < b) { const m = (a + b) >> 1; if (lignes[m].y + lignes[m].h <= haut) a = m + 1; else b = m; }
+  for (let k = Math.min(a, lignes.length - 1); k >= 0; k--) if (lignes[k].titre) return lignes[k].titre;
+  return "";
+}
+let minuterieFrise = null;
+function montrerFrise() {
+  frise.classList.add("visible");
+  clearTimeout(minuterieFrise);
+  minuterieFrise = setTimeout(() => { if (!frise.classList.contains("glisse")) frise.classList.remove("visible"); }, 1500);
+}
+function allerFrise(clientY) {
+  const r = frise.getBoundingClientRect();
+  const f = Math.min(1, Math.max(0, (clientY - r.top - MARGE_FRISE) / (r.height - 2 * MARGE_FRISE)));
+  conteneur.scrollTop = f * Math.max(0, hauteurGrille - conteneur.clientHeight);
+  dessiner();
+  majCurseurFrise();
+  friseBulle.textContent = moisVisible();
+  friseBulle.hidden = false;
+}
+frise.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  frise.setPointerCapture(e.pointerId);
+  frise.classList.add("glisse", "visible");
+  allerFrise(e.clientY);
+});
+frise.addEventListener("pointermove", (e) => { if (frise.classList.contains("glisse")) allerFrise(e.clientY); });
+const finGlisse = () => { frise.classList.remove("glisse"); setTimeout(() => { friseBulle.hidden = true; }, 700); montrerFrise(); };
+frise.addEventListener("pointerup", finGlisse);
+frise.addEventListener("pointercancel", finGlisse);
 
 let rendues = new Map();   // indice de ligne -> élément
 function dessiner() {
@@ -553,11 +663,12 @@ $("#btn-supprimer-sel").addEventListener("click", async () => {
 $("#btn-supprimer-vis").addEventListener("click", async () => {
   const p = courantId && etat.parId.get(courantId);
   if (!p) { message("Cette photo n'est plus dans OneDrive."); return; }
-  const i = liste.findIndex((x) => x.id === courantId);
-  const suivante = liste[i + 1]?.id ?? liste[i - 1]?.id ?? null;   // photo à montrer ensuite
+  const i = vliste.findIndex((x) => x.id === courantId);
+  const suivante = vliste[i + 1]?.id ?? vliste[i - 1]?.id ?? null;   // photo à montrer ensuite
   if (!(await supprimer([p.id]))) return;
-  const j = suivante ? liste.findIndex((x) => x.id === suivante) : -1;
-  if (j >= 0) ouvrir(j); else retour();
+  if (visSource === "album") vliste = vliste.filter((x) => x.id !== p.id && etat.parId.has(x.id));
+  const j = suivante ? vliste.findIndex((x) => x.id === suivante) : -1;
+  if (j >= 0) ouvrir(j, 0, true); else retour();
 });
 $("#btn-envoyer-sel").addEventListener("click", () => envoi.ouvrirEnvoiLot(choisiesVisibles()));
 
@@ -565,9 +676,9 @@ let attenteDessin = false;
 conteneur.addEventListener("scroll", () => {
   if (attenteDessin) return;
   attenteDessin = true;
-  requestAnimationFrame(() => { attenteDessin = false; dessiner(); });
+  requestAnimationFrame(() => { attenteDessin = false; dessiner(); majCurseurFrise(); if (!frise.hidden) montrerFrise(); });
 }, { passive: true });
-window.addEventListener("resize", () => { const r = premierVisible(); miseEnPage(); viderRendu(); allerA(r); });
+window.addEventListener("resize", () => { const r = premierVisible(); miseEnPage(); viderRendu(); allerA(r); majFrise(); });
 
 function viderRendu() { for (const e of rendues.values()) e.remove(); rendues.clear(); }
 function premierVisible() { const l = lignes.find((L) => L.y + L.h > conteneur.scrollTop && !L.titre); return l ? l.debut : 0; }
@@ -583,7 +694,8 @@ function rafraichir(garderPosition = false) {
     majSelection();
   }
   // la visionneuse suit sa photo par identifiant
-  if (courantId) courant = liste.findIndex((p) => p.id === courantId);
+  if (visSource === "grille") vliste = liste;
+  if (courantId) courant = vliste.findIndex((p) => p.id === courantId);
   $("#grille-vide").hidden = liste.length > 0;
   miseEnPage();
   viderRendu();
@@ -592,6 +704,8 @@ function rafraichir(garderPosition = false) {
   majResume();
   majPuces();
   majBandeau();
+  majEtatReco();
+  requestAnimationFrame(majFrise);   // après la mise en page du bandeau (sa hauteur change la place de la grille)
   if (!$("#filtres").hidden) $("#compte-filtres").textContent = `${nf.format(liste.length)} ${liste.length > 1 ? "photos" : "photo"}`;
   if (!$("#vue-carte").hidden) afficherCarte(false);
 }
@@ -677,28 +791,58 @@ function majBandeau() {
       c.debut = v ? v + "-01" : ""; c.fin = v ? v + "-12" : ""; rafraichir();
     }),
     ...categories(R).map(bascule),
-    (() => {   // réglage d'affichage, pas un filtre : jamais en surbrillance
-      const s = selecteur("Taille des vignettes", taille, Object.entries(TAILLES).map(([k, t]) => [k, t.libelle + " vignettes"]), changerTaille);
-      s.classList.remove("actif");
-      s.classList.add("reglage");
-      return s;
-    })(),
+    // taille des vignettes : réglage d'affichage, pas un filtre ; un bouton compact (le bandeau doit tenir sur deux
+    // lignes au téléphone) qui passe de petites à moyennes à grandes
+    el("button", { class: "puce-filtre reglage taille-vignettes", title: `Vignettes ${TAILLES[taille].libelle.toLowerCase()} : toucher pour changer`,
+      "aria-label": `Taille des vignettes : ${TAILLES[taille].libelle.toLowerCase()}. Toucher pour changer.`,
+      onclick: () => {
+        const cles = Object.keys(TAILLES), t = cles[(cles.indexOf(taille) + 1) % cles.length];
+        changerTaille(t); majBandeau(); message(`Vignettes ${TAILLES[t].libelle.toLowerCase()}.`, null, null, 2000);
+      } }, iconeTaille(taille)),
   );
 }
+// petite grille de 2, 3 ou 4 cases de côté selon la taille des vignettes
+function iconeTaille(t) {
+  const n = { grand: 2, moyen: 3, petit: 4 }[t], pas = 18 / n, ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 20 20"); svg.setAttribute("width", "18"); svg.setAttribute("height", "18"); svg.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const r = document.createElementNS(ns, "rect");
+    for (const [k, v] of Object.entries({ x: 1 + i * pas, y: 1 + j * pas, width: pas - 1.5, height: pas - 1.5, rx: 1, fill: "currentColor" })) r.setAttribute(k, v);
+    svg.append(r);
+  }
+  return svg;
+}
 
+// Résumé sous le bandeau : nombre de photos, puis une puce par filtre actif, chacune avec sa croix pour le retirer,
+// et « Réinitialiser » (retour aux filtres par défaut) dès qu'un filtre diffère du défaut (demandes du 2026-11-29).
+// Les noms et la zone de la carte ont leur croix dans la barre de recherche.
+const filtresParDefaut = () => JSON.stringify(criteres) === JSON.stringify(criteresVides());
+function reinitialiser() {
+  criteres = criteresVides(); comptes = null; rafraichir();
+  if (!$("#filtres").hidden) ouvrirFiltres(false);
+}
 function majResume() {
   const d = deriver();
-  const parts = [`${nf.format(liste.length)} ${liste.length > 1 ? "photos" : "photo"}`];
   const c = criteres;
-  if (c.debut || c.fin) parts.push(`${c.debut || "…"} → ${c.fin || "…"}`);
-  if (c.evenement) parts.push(c.evenement);
-  if (c.lieu) parts.push(c.lieu.startsWith("p:") ? nomPays(c.lieu.slice(2)) : (d.lieux.get(c.lieu)?.nom || "lieu"));
-  const exclues = categories(etat.reglages).filter((k) => c.exclus.includes(k));
-  if (exclues.length) parts.push("sans " + exclues.map((k) => libelleCategorie(k, true)).join(", "));
-  parts.push((c.ac ? "avec" : "sans") + " « " + (etat.reglages.libelle_ac || "Photos à part") + " »");
-  if (c.type !== "tout") parts.push(c.type === "video" ? "vidéos" : "photos seules");
-  if (c.visages !== "tout") parts.push(c.visages === "avec" ? "avec visages" : "sans visage");
-  $("#resume").textContent = parts.join(" · ");
+  const actifs = [];   // [libellé, action de la croix, par défaut ?]
+  const changer = (f) => () => { f(); rafraichir(); if (!$("#filtres").hidden) ouvrirFiltres(false); };
+  if (c.debut || c.fin) actifs.push([anneeEntiere(c) ? c.debut.slice(0, 4) : `${c.debut || "…"} → ${c.fin || "…"}`, changer(() => { c.debut = ""; c.fin = ""; })]);
+  if (c.evenement) actifs.push([c.evenement, changer(() => { c.evenement = ""; })]);
+  if (c.lieu) actifs.push([c.lieu.startsWith("p:") ? nomPays(c.lieu.slice(2)) : (d.lieux.get(c.lieu)?.nom || "lieu"), changer(() => { c.lieu = ""; })]);
+  for (const k of categories(etat.reglages).filter((x) => c.exclus.includes(x))) {
+    actifs.push(["sans " + libelleCategorie(k, true), changer(() => { c.exclus = c.exclus.filter((s) => s !== k); })]);
+  }
+  const libAc = "« " + (etat.reglages.libelle_ac || "Photos à part") + " »";
+  actifs.push(c.ac ? ["avec " + libAc, changer(() => { c.ac = false; })] : ["sans " + libAc, changer(() => { c.ac = true; }), true]);
+  if (c.type !== "tout") actifs.push([c.type === "video" ? "vidéos seules" : "photos seules", changer(() => { c.type = "tout"; })]);
+  if (c.visages !== "tout") actifs.push([c.visages === "avec" ? "avec visages" : "sans visage", changer(() => { c.visages = "tout"; })]);
+  if (c.auto !== "sur") actifs.push([c.auto === "tous" ? "noms sûrs et probables" : "sans noms automatiques", changer(() => { c.auto = "sur"; comptes = null; })]);
+  if (c.quarantaine) actifs.push(["avec la quarantaine", changer(() => { c.quarantaine = false; })]);
+  const compte = el("span", { class: "compte" }, `${nf.format(liste.length)} ${liste.length > 1 ? "photos" : "photo"}`);
+  $("#resume").replaceChildren(compte, ...actifs.map(([lib, retirer, defaut]) => el("span", { class: "filtre-actif" + (defaut ? " defaut" : "") },
+    lib, el("button", { "aria-label": (defaut ? "Inclure : " : "Retirer le filtre : ") + lib, title: defaut ? "Les inclure" : "Retirer ce filtre", onclick: retirer }, "✕"))),
+    ...(filtresParDefaut() ? [] : [el("button", { id: "btn-raz", title: "Revenir aux filtres par défaut", onclick: reinitialiser }, "Réinitialiser")]));
   const n = nbFiltres();
   $("#nb-filtres").hidden = !n;
   $("#nb-filtres").textContent = n;
@@ -718,14 +862,21 @@ function descriptionCategorie(k) {
   return "photos qui ne relèvent d'aucune autre puce (autres appareils, appareils photo, scans…).";
 }
 
+// Noms recherchés : entre deux noms, « et » (toutes ces personnes sur la photo) ou « ou » (au moins l'une), à toucher
+// pour passer de l'un à l'autre (même réglage que dans les filtres avancés).
+function basculerModeNoms() { criteres.modeNoms = criteres.modeNoms === "ou" ? "et" : "ou"; rafraichir(); if (!$("#filtres").hidden) ouvrirFiltres(false); }
 function majPuces() {
   const zone = $("#puces");
   const z = criteres.zone;
-  zone.replaceChildren(...criteres.noms.map((n) => el("span", { class: "puce" }, court(n),
-    el("button", { "aria-label": "Retirer " + n, onclick: () => { criteres.noms = criteres.noms.filter((x) => x !== n); rafraichir(); } }, "✕"))),
+  const mot = criteres.modeNoms === "ou" ? "ou" : "et";
+  zone.replaceChildren(...criteres.noms.flatMap((n, i) => [
+    ...(i ? [el("button", { class: "joint-noms", title: mot === "et" ? "Toutes ces personnes sur la photo. Toucher pour « ou »." : "Au moins l'une de ces personnes. Toucher pour « et ».",
+      "aria-label": `Recherche « ${mot} » : toucher pour changer`, onclick: basculerModeNoms }, mot)] : []),
+    el("span", { class: "puce" }, court(n),
+      el("button", { "aria-label": "Retirer " + n, onclick: () => { criteres.noms = criteres.noms.filter((x) => x !== n); rafraichir(); } }, "✕"))]),
     ...(z ? [el("span", { class: "puce puce-zone", title: "Photos du groupe touché sur la carte" }, "Carte : " + z.nom,
       el("button", { "aria-label": "Retirer la zone de la carte", onclick: () => { criteres.zone = null; rafraichir(); } }, "✕"))] : []));
-  $("#champ-nom").placeholder = criteres.noms.length ? "et…" : "Rechercher un nom…";
+  $("#champ-nom").placeholder = criteres.noms.length ? mot + "…" : "Rechercher un nom…";
 }
 
 // ------------------------------------------------------------------ recherche par nom
@@ -776,9 +927,32 @@ function ouvrirFiltres() {
   const annees = [...new Set(etat.photos.map((p) => p.dt.slice(0, 4)).filter((a) => /^\d{4}$/.test(a)))].sort();
   const mois = (id, val) => el("input", { type: "month", id, value: val, min: annees[0] + "-01", max: annees.at(-1) + "-12" });
   const libAc = etat.reglages.libelle_ac || "Photos à part";
+  // personnes : plusieurs noms, avec « toutes » (ET) ou « au moins une » (OU)
+  comptes ||= comptesPersonnes(criteres.auto);
+  const ajoutNom = el("input", { id: "f-nom-ajout", type: "text", list: "f-noms-connus", placeholder: "Ajouter une personne…", autocomplete: "off", enterkeyhint: "done" });
+  const ajouter = () => {
+    const q = normal(ajoutNom.value.trim());
+    if (!q) return;
+    const trouve = comptes.find(([n]) => normal(n) === q) || comptes.find(([n]) => normal(n).startsWith(q));
+    if (!trouve) { message("Aucune personne de ce nom."); return; }
+    if (!c.noms.includes(trouve[0])) c.noms.push(trouve[0]);
+    rafraichir(); ouvrirFiltres(false);
+    $("#f-nom-ajout")?.focus();
+  };
+  ajoutNom.addEventListener("change", (e) => { e.stopPropagation(); if (comptes.some(([n]) => n === ajoutNom.value)) ajouter(); });
+  // suggestion choisie dans la liste (le champ reçoit le nom exact) : ajoutée aussitôt
+  ajoutNom.addEventListener("input", (e) => { if (e.inputType === "insertReplacementText" || !e.inputType) { if (comptes.some(([n]) => n === ajoutNom.value)) ajouter(); } });
+  ajoutNom.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); ajouter(); } });
   $("#contenu-filtres").replaceChildren(
     el("p", { class: "petit" }, "Chaque choix s'applique tout de suite. L'année, les téléphones, WhatsApp, l'administratif, les autres photos "
       + "et la taille des vignettes sont dans le bandeau, sous la recherche : une puce allumée montre ses photos, éteinte les retire."),
+    groupe("Personnes",
+      el("div", { class: "noms-filtre" }, ...(c.noms.length ? c.noms.map((n) => el("span", { class: "puce" }, n,
+        el("button", { type: "button", "aria-label": "Retirer " + n, onclick: () => { c.noms = c.noms.filter((x) => x !== n); rafraichir(); ouvrirFiltres(false); } }, "✕")))
+        : [el("span", { class: "petit" }, "Aucune personne choisie.")])),
+      el("datalist", { id: "f-noms-connus" }, ...comptes.slice(0, 400).map(([n]) => el("option", { value: n }))),
+      el("div", { class: "ligne-outils" }, ajoutNom, el("button", { type: "button", onclick: ajouter }, "Ajouter")),
+      choix("f-modenoms", c.modeNoms, [["et", "Toutes ces personnes sur la photo (ET)"], ["ou", "Au moins l'une d'elles (OU)"]])),
     groupe(libAc, el("label", {}, el("input", { type: "checkbox", id: "f-ac", checked: c.ac }), `Inclure les « ${libAc} »`),
       el("p", { class: "petit" }, (etat.reglages.description_ac || "") + " Exclues par défaut.")),
     groupe("Période précise", el("div", { class: "ligne-champs" }, el("label", {}, "du ", mois("f-debut", c.debut)), el("label", {}, "au ", mois("f-fin", c.fin)))),
@@ -800,6 +974,7 @@ function lireFiltres() {
   const r = (n) => document.querySelector(`input[name="${n}"]:checked`)?.value;
   criteres.debut = v("#f-debut"); criteres.fin = v("#f-fin");
   criteres.visages = r("f-vis"); criteres.type = r("f-type");
+  criteres.modeNoms = r("f-modenoms") || "et";
   if (criteres.auto !== r("f-auto")) comptes = null;
   criteres.auto = r("f-auto");
   criteres.ac = !!$("#f-ac")?.checked;   // les puces du bandeau (catégories) ne sont pas dans le panneau : inchangées
@@ -815,31 +990,37 @@ $("#btn-appliquer").addEventListener("click", () => {
   if (history.state === "panneau") { window.addEventListener("popstate", () => setTimeout(() => versPhotos(), 0), { once: true }); history.back(); }
   else { fermerHaut(); versPhotos(); }
 });
-$("#btn-effacer-tout").addEventListener("click", () => { criteres = criteresVides(); comptes = null; rafraichir(); });
-$("#btn-effacer-filtres").addEventListener("click", () => {
-  const noms = criteres.noms;
-  criteres = { ...criteresVides(), noms };
-  comptes = null;
-  rafraichir();
-  ouvrirFiltres();
-});
+$("#btn-effacer-tout").addEventListener("click", reinitialiser);
+// « Réinitialiser » du panneau : tous les filtres reviennent au défaut, noms compris (comme le bouton du résumé)
+$("#btn-effacer-filtres").textContent = "Réinitialiser";
+$("#btn-effacer-filtres").addEventListener("click", reinitialiser);
 
 // ------------------------------------------------------------------ menu
 // Ouvert, il occupe une entrée d'historique (« retour » le ferme).
+// Un voile transparent couvre le reste de l'écran tant que le menu est ouvert : le moindre toucher en dehors du menu
+// le ferme, sans rien déclencher dessous (demande du 2026-11-29 ; un « click » n'arrivait pas toujours au doigt).
+function fermerMenu() { $("#menu").hidden = true; $("#voile-menu").hidden = true; }
 $("#btn-menu").addEventListener("click", () => {
   if (!$("#menu").hidden) { retour(); return; }
   majInfosMenu();
   $("#reglage-analyse").value = reglageAnalyse();
   $("#btn-mise-a-jour").hidden = !(regSW?.waiting && navigator.serviceWorker?.controller);
   $("#menu").hidden = false;
+  $("#voile-menu").hidden = false;
   history.pushState("panneau", "");
 });
-document.addEventListener("click", (e) => { if (!$("#menu").hidden && !e.target.closest("#menu, #btn-menu")) retour(); });
+$("#voile-menu").addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); if (!$("#menu").hidden) retour(); else fermerMenu(); });
+$("#voile-menu").addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); });
 $("#menu").addEventListener("click", async (e) => {
   const a = e.target.dataset.action;
   if (!a) return;
-  $("#menu").hidden = true;
-  if (history.state === "panneau") { retourSilencieux = true; history.back(); }
+  fermerMenu();
+  // la boîte à idées prend sa propre entrée d'historique, une fois celle du menu retirée (retour arrière asynchrone)
+  if (history.state === "panneau") {
+    retourSilencieux = true;
+    if (a === "idees") window.addEventListener("popstate", () => setTimeout(() => idees.ouvrir(), 0), { once: true });
+    history.back();
+  } else if (a === "idees") idees.ouvrir();
   if (a === "synchroniser") synchroniserDiscret(true);
   if (a === "mise-a-jour") activerMiseAJour();
   if (a === "restaurer-suppression") restaurerDerniere();
@@ -897,6 +1078,7 @@ function basculerOnglet(o) {
   $("#vue-evenements").hidden = o !== "evenements";
   $("#vue-confirmer").hidden = o !== "confirmer";
   $("#vue-carte").hidden = o !== "carte";
+  $("#vue-albums").hidden = o !== "albums";
   if (o === "personnes") vuePersonnes();
   if (o === "evenements") vueEvenements();
   if (o === "confirmer") ecranConfirmer.afficher();
@@ -904,6 +1086,8 @@ function basculerOnglet(o) {
   if (o !== "confirmer") { rafraichir(true); majConfirmer(); }
   if (o === "photos") dessiner();
   if (o === "carte") afficherCarte(true);
+  if (o === "albums") albums.afficher();
+  majFrise();
 }
 
 // Avatars : dessinés seulement quand ils deviennent visibles, miniatures demandées par lots (file de miniatures.js).
@@ -967,23 +1151,31 @@ function vueEvenements() {
 // ------------------------------------------------------------------ visionneuse
 // courantId : identifiant de la photo affichée, seule référence pour supprimer, envoyer ou ouvrir dans OneDrive ;
 // courant : sa position dans la liste, pour ‹ › (la liste ne change pas sous la visionneuse : voir rafraichirFond).
-let courant = -1, courantId = null, cadres = true;
+// vliste : photos parcourues par ‹ › (la grille, ou un album ouvert) ; visSource : "grille" ou "album".
+let courant = -1, courantId = null, cadres = true, vliste = [], visSource = "grille";
+// Ouvre la visionneuse sur une liste donnée (album) ; ouvrir(i) seul = la grille.
+function ouvrirDans(photos, i) { vliste = photos; visSource = "album"; ouvrir(i, 0, true); }
 // sens : -1 ou 1 pour ‹ › ; les photos disparues entre-temps (synchronisation différée) sont alors sautées
-async function ouvrir(i, sens = 0) {
+async function ouvrir(i, sens = 0, garderListe = false) {
+  if (!garderListe && $("#visionneuse").hidden) { vliste = liste; visSource = "grille"; }
   const d = deriver();
-  let p = liste[i], pr = p && d.props.get(p.id);
-  while (p && !pr && sens) { i += sens; p = liste[i]; pr = p && d.props.get(p.id); }
+  let p = vliste[i], pr = p && d.props.get(p.id);
+  while (p && !pr && sens) { i += sens; p = vliste[i]; pr = p && d.props.get(p.id); }
   if (!p) return;
   if (!pr) { message("Cette photo n'est plus dans OneDrive."); return; }
   courant = i;
   courantId = p.id;
   if ($("#visionneuse").hidden) history.pushState("panneau", "");
   $("#visionneuse").hidden = false;
+  video.fermerCoupe();
   $("#vis-titre").textContent = p.dt ? new Date(p.dt).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "long", year: "numeric" }) : "Date inconnue";
   const img = $("#vis-img");
   img.removeAttribute("src");
+  img.hidden = false;
+  video.arreter();
   const petite = mini.connue(p.id);
   if (petite) img.src = petite;
+  $("#btn-album-vis").classList.toggle("actif", albums.contient(p.id));
   $("#vis-visages").replaceChildren();
   // visages
   const vis = typeof p.c === "string" || p.c >= 0 ? etat.visages.get(p.c) || [] : [];
@@ -993,12 +1185,24 @@ async function ouvrir(i, sens = 0) {
     return el("div", { class: "cadre" + (auto ? " auto" : "") + (nom ? "" : " anonyme"), style: `left:${v.b[0] * 100}%;top:${v.b[1] * 100}%;width:${v.b[2] * 100}%;height:${v.b[3] * 100}%` },
       nom ? el("span", {}, nom + (auto ? " ?" : "")) : null);
   }));
-  $("#vis-visages").hidden = !cadres;
+  $("#vis-visages").hidden = !cadres || p.ty === "v";
   // informations
   const noms = [...nomsDe(pr, criteres.auto)];
   const lieu = pr.lieuInfo;
+  // reconnaissance : où en est cette photo (catalogue, analysée sur un appareil, pas encore analysée)
+  let reco = null;
+  if (p.ty === "i") {
+    const nAuto = vis.filter((v) => !v.nom && v.auto && v.niveau === 2).length, nConf = vis.filter((v) => !v.nom && v.niveau === 1).length;
+    if (!p.cat && !vis.length && !J.dejaAnalysee(p.id)) reco = "Visages pas encore analysés (photo récente : l'analyse se fait sur le PC, ou ici en Wi-Fi et en charge).";
+    else if (vis.length) reco = `${pluriel(vis.length, "visage trouvé", "visages trouvés")}`
+      + (nAuto ? ` · ${pluriel(nAuto, "nommé automatiquement", "nommés automatiquement")} (cadre en pointillés, « ? »)` : "")
+      + (nConf ? ` · ${nConf} à confirmer` : "") + (cadres ? "" : " · touchez le bouton des visages, en haut, pour voir les cadres");
+    else if (!p.cat) reco = "Aucun visage trouvé sur cette photo.";
+  }
   $("#vis-infos").replaceChildren(...[
     noms.length ? el("p", { class: "noms" }, ...noms.map((n) => el("button", { class: "puce", onclick: () => { retour(); criteres.noms = [n]; rafraichir(); } }, n))) : null,
+    reco ? el("p", { class: "petit vis-reco" }, reco) : null,
+    p.ty === "v" ? el("p", {}, el("button", { onclick: () => video.ouvrirCoupe(p) }, "Couper la vidéo…")) : null,
     el("p", {}, el("b", {}, p.nom), " — ", pr.chemin.replace(/^Images\/?/, "") || "Images"),
     el("p", { class: "petit" }, [p.date ? (p.dsrc === "f" ? `Fichier modifié le ${p.date.replace("T", " à ")} (date de prise de vue inconnue)`
       : !p.dt ? `Date de l'appareil : ${p.date.replace("T", " à ")} (sans doute fausse)`
@@ -1007,6 +1211,7 @@ async function ouvrir(i, sens = 0) {
     lieu ? el("p", { class: "petit" }, `Lieu : ${libelle(lieu)} (${p.lat.toFixed(4)}, ${p.lon.toFixed(4)})`) : null,
     el("p", {}, el("button", { onclick: () => ouvrirOneDrive(p.id) }, p.ty === "v" ? "Lire dans OneDrive" : "Ouvrir dans OneDrive")),
   ].filter(Boolean));
+  if (p.ty === "v") { video.lire(p, img); return; }   // lecteur intégré (la vignette reste en attendant)
   const u = await mini.adresse(p.id, "c1600x1600").catch(() => "");   // échec : la vignette déjà affichée reste
   if (courantId === p.id && u) img.src = u;
 }
@@ -1022,7 +1227,11 @@ function placerCadres() {
 }
 $("#vis-img").addEventListener("load", placerCadres);
 window.addEventListener("resize", placerCadres);
-function fermer() { $("#visionneuse").hidden = true; courant = -1; courantId = null; }
+function fermer() {
+  $("#visionneuse").hidden = true; courant = -1; courantId = null;
+  video.arreter(); video.fermerCoupe();
+  if (visSource === "album") albums.apresVisionneuse();
+}
 // Visionneuse, filtres, menu, sélection et onglets autres que Photos occupent une entrée d'historique : le bouton
 // « retour » d'Android les ferme au lieu de quitter l'application ; les boutons de fermeture reviennent aussi en arrière.
 // Ferme le panneau le plus haut (un seul à la fois) : envoi, visionneuse, filtres, menu, puis mode sélection.
@@ -1032,7 +1241,9 @@ function fermerHaut() {
   else if (envoi.lotOuvert()) envoi.fermerEnvoiLot();
   else if (!$("#visionneuse").hidden) fermer();
   else if (!$("#filtres").hidden) $("#filtres").hidden = true;
-  else if (!$("#menu").hidden) $("#menu").hidden = true;
+  else if (!$("#menu").hidden) fermerMenu();
+  else if (idees.ouvert()) idees.fermer();
+  else if (albums.fermerHaut()) { /* album ouvert, choix d'album ou préparation : fermé */ }
   else if (modeSelection) sortirSelection();
   else ferme = false;
   if (ferme) reprendre();
@@ -1054,9 +1265,20 @@ $("#btn-envoyer-vis").addEventListener("click", () => {
   if (!p) { message("Cette photo n'est plus dans OneDrive."); return; }
   if (!operationEnCours) envoi.ouvrirEnvoi(p);
 });
-$("#btn-cadres").addEventListener("click", () => { cadres = !cadres; $("#vis-visages").hidden = !cadres; });
-$("#vis-prec").addEventListener("click", () => courant > 0 && ouvrir(courant - 1, -1));
-$("#vis-suiv").addEventListener("click", () => courant >= 0 && courant < liste.length - 1 && ouvrir(courant + 1, 1));
+$("#btn-cadres").addEventListener("click", () => {
+  cadres = !cadres;
+  $("#vis-visages").hidden = !cadres || $("#vis-img").hidden;   // pas de cadres sur une vidéo
+  $("#btn-cadres").classList.toggle("actif", cadres);
+  $("#btn-cadres").setAttribute("aria-pressed", String(cadres));
+  message(cadres ? "Cadres et noms des visages affichés." : "Cadres des visages masqués.", null, null, 2000);
+});
+$("#btn-album-vis").addEventListener("click", () => {
+  const p = courantId && etat.parId.get(courantId);
+  if (p) albums.choisir([p.id], () => $("#btn-album-vis").classList.toggle("actif", albums.contient(p.id)));
+});
+$("#btn-album-sel").addEventListener("click", () => albums.choisir(choisiesVisibles().map((p) => p.id), () => retour()));
+$("#vis-prec").addEventListener("click", () => courant > 0 && ouvrir(courant - 1, -1, true));
+$("#vis-suiv").addEventListener("click", () => courant >= 0 && courant < vliste.length - 1 && ouvrir(courant + 1, 1, true));
 document.addEventListener("keydown", (e) => {
   if ($("#visionneuse").hidden) return;
   if (envoi.ouvert()) { if (e.key === "Escape") retour(); return; }
@@ -1066,7 +1288,8 @@ document.addEventListener("keydown", (e) => {
 });
 // balayage sur téléphone
 let x0 = null;
-$("#vis-cadre").addEventListener("touchstart", (e) => { x0 = e.touches[0].clientX; }, { passive: true });
+// (pas sur le lecteur vidéo : glisser sur sa barre de lecture ne doit pas changer de photo)
+$("#vis-cadre").addEventListener("touchstart", (e) => { x0 = e.target.closest("video") ? null : e.touches[0].clientX; }, { passive: true });
 $("#vis-cadre").addEventListener("touchend", (e) => {
   if (x0 == null) return;
   const dx = e.changedTouches[0].clientX - x0; x0 = null;

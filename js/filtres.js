@@ -8,8 +8,9 @@ import { dansZone } from "./carte.js";
 // reçue par WhatsApp disparaît si « WhatsApp » ou « Administratif » est éteint). « Autres » = aucune autre catégorie.
 // Les photos « à part » (libellé et dossiers dans les réglages) sont dans les filtres avancés : exclues par défaut.
 // zone : groupe touché sur la carte ({ zoom, cles, nom }), null sinon.
+// modeNoms : "et" = photos où toutes les personnes choisies sont ; "ou" = au moins l'une d'elles (2026-11-29).
 export const criteresVides = () => ({
-  noms: [], debut: "", fin: "", exclus: [], ac: false, evenement: "", lieu: "", zone: null,
+  noms: [], modeNoms: "et", debut: "", fin: "", exclus: [], ac: false, evenement: "", lieu: "", zone: null,
   visages: "tout", type: "tout", auto: "sur", quarantaine: false,
 });
 export const categories = (R) => [...Object.keys(R.telephones || {}).map((qui) => "tel:" + qui), "wa", "admin", "autres"];
@@ -121,7 +122,7 @@ export function filtrer(c) {
     if (c.visages === "sans" && pr.nVis) continue;
     if (c.noms.length) {
       const n = nomsDe(pr, c.auto);
-      if (!c.noms.every((x) => n.has(x))) continue;
+      if (c.modeNoms === "ou" ? !c.noms.some((x) => n.has(x)) : !c.noms.every((x) => n.has(x))) continue;
     }
     sortie.push(p);
   }
