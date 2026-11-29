@@ -71,12 +71,20 @@ select.puce-filtre { appearance: none; -webkit-appearance: none; padding-right: 
 /* frise chronologique (bord droit de la grille) : années, curseur que l'on fait glisser, bulle du mois */
 #frise { position: absolute; right: 0; width: 46px; z-index: 5; touch-action: none; user-select: none; opacity: .35; transition: opacity .25s; cursor: ns-resize; }
 #frise.visible, #frise:hover, #frise.glisse { opacity: 1; }
-@media (pointer: coarse) { #frise { pointer-events: none; opacity: 0; } #frise.visible, #frise.glisse { pointer-events: auto; opacity: 1; } }
+/* au doigt (audit I4) : seule la prise du curseur capte le toucher, et seulement pendant et juste après un défilement ;
+   un toucher sur la colonne de droite ouvre donc toujours la photo */
+@media (pointer: coarse) {
+  #frise { pointer-events: none; opacity: 0; }
+  #frise.visible, #frise.glisse { opacity: 1; }
+  #frise.visible #frise-curseur, #frise.glisse #frise-curseur { pointer-events: auto; width: 40px; height: 60px; }
+}
 .joint-noms { border: 0; background: none; color: var(--accent); font-weight: 600; font-size: 13px; padding: 0 4px; min-height: 32px; text-decoration: underline dotted; }
 #frise-annees span { position: absolute; right: 6px; transform: translateY(-50%); font-size: 11px; font-weight: 600; color: var(--doux);
   background: color-mix(in srgb, var(--fond) 80%, transparent); border-radius: 6px; padding: 0 3px; pointer-events: none; }
-#frise-curseur { position: absolute; right: 2px; width: 6px; height: 44px; border-radius: 3px; background: var(--accent); transform: translateY(-50%); }
-#frise.glisse #frise-curseur, #frise.visible #frise-curseur { width: 8px; }
+/* curseur : zone de prise large et transparente, barre bleue visible dedans */
+#frise-curseur { position: absolute; right: 0; width: 30px; height: 52px; transform: translateY(-50%); }
+#frise-curseur::after { content: ""; position: absolute; right: 2px; top: 4px; bottom: 4px; width: 6px; border-radius: 3px; background: var(--accent); }
+#frise.glisse #frise-curseur::after, #frise.visible #frise-curseur::after { width: 9px; }
 #frise-bulle { position: absolute; right: 52px; transform: translateY(-50%); background: var(--accent); color: var(--accent-texte); font-weight: 600;
   border-radius: 14px; padding: 6px 12px; white-space: nowrap; text-transform: capitalize; box-shadow: 0 2px 8px rgba(0,0,0,.25); pointer-events: none; }
 #grille-conteneur.avec-frise { scrollbar-width: none; }
@@ -212,6 +220,20 @@ button.danger { background: #c62828; border-color: #c62828; color: #fff; }
 #vis-infos button:not(.puce) { background: #222; color: #eee; border-color: #333; }
 #vis-infos .puce { background: #2a3550; color: #fff; }
 #visionneuse button.icone.actif { color: var(--cadre); }
+/* cadres des visages : boutons (toucher = nommer ou corriger) ; « ?? » = proposition à confirmer */
+#vis-visages .cadre { pointer-events: auto; background: none; padding: 0; min-width: 0; min-height: 0; border-radius: 4px; cursor: pointer; }
+.cadre.probable { border-style: dotted; }
+#vis-img { touch-action: none; transform-origin: center; }
+#vis-visages { transform-origin: center; }
+#nommer { border: 1px solid var(--trait); border-radius: 14px; background: var(--surface); color: var(--texte); width: min(94vw, 440px); padding: 16px; }
+#nommer::backdrop { background: rgba(0,0,0,.45); }
+#nommer h2 { margin: 0 0 8px; font-size: 18px; }
+#nommer-corps { display: flex; flex-direction: column; gap: 10px; }
+#nommer-corps p { margin: 0 0 4px; }
+#nommer-corps input { flex: 1; min-width: 0; font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--trait); background: var(--fond); color: inherit; }
+.choix-noms { display: flex; flex-wrap: wrap; gap: 6px; }
+.choix-noms button { min-height: 44px; }
+#nommer .pied { display: flex; justify-content: flex-end; margin-top: 12px; }
 #vis-video { max-width: 100%; max-height: 100%; display: block; background: #000; }
 .cadre span { font-size: 13px; font-weight: 600; }
 .vis-reco { color: #ffd76a !important; }
@@ -260,6 +282,7 @@ button.danger { background: #c62828; border-color: #c62828; color: #fff; }
 .album-photo .outils { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; background: rgba(0,0,0,.45); }
 .album-photo .outils span { color: #fff; min-width: 34px; min-height: 34px; display: grid; place-items: center; font-size: 16px; }
 .album-photo.choisie { outline: 3px solid var(--accent); outline-offset: -3px; }
+.album-photo .rang[role="button"] { padding: 6px 10px; font-size: 13px; border-radius: 10px; cursor: pointer; }
 .album-prepa { margin: 0 12px 12px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--trait); border-radius: 12px; display: flex; flex-direction: column; gap: 8px; }
 /* filtres avancés : plusieurs personnes, ET / OU */
 .noms-filtre { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
