@@ -81,29 +81,49 @@ export function decider(cle, nom) {
   modifie = true;
 }
 
-let enregistrement = null, modifie = false;
+// Écriture du journal dans OneDrive. Une seule à la fois ; un changement fait pendant une écriture (deux choix rapides
+// dans « À confirmer ») en relance une autre aussitôt après ; un échec garde le changement à écrire (« modifie »).
+// Le journal n'étant pas gardé sur l'appareil, il est aussi écrit quand l'application passe en arrière-plan.
+let enregistrement = null, modifie = false, arrete = false;
 export const aEnregistrer = () => modifie;
-export async function enregistrer() {
-  if (enregistrement) return enregistrement;
-  enregistrement = (async () => {
-    mien.maj = new Date().toISOString();
-    modifie = false;
+export function arreter() { arrete = true; }   // déconnexion : plus aucune écriture
+async function ecrireUneFois() {
+  mien.maj = new Date().toISOString();
+  modifie = false;
+  try {
+    // première écriture : seulement si le fichier n'existe pas encore (deux onglets ne s'écrasent pas)
+    const r = await ecrireFichierAppli(`journaux/${APPAREIL}.json`, JSON.stringify(mien), eTag, { creation: !eTag });
+    eTag = r.eTag || null;
+  } catch (e) {
+    if (e.status !== 412 && e.status !== 409) { modifie = true; throw e; }
     try {
-      // première écriture : seulement si le fichier n'existe pas encore (deux onglets ne s'écrasent pas)
-      const r = await ecrireFichierAppli(`journaux/${APPAREIL}.json`, JSON.stringify(mien), eTag, { creation: !eTag });
-      eTag = r.eTag || null;
-    } catch (e) {
-      if (e.status !== 412 && e.status !== 409) { modifie = true; throw e; }
       // le même appareil a écrit entre-temps (autre onglet) : on fusionne avec sa version puis on réécrit
       const { donnees, eTag: t } = await lireJsonAppli(`journaux/${APPAREIL}.json`);
       fusionnerDans(mien, donnees);
       const r = await ecrireFichierAppli(`journaux/${APPAREIL}.json`, JSON.stringify(mien), t);
       eTag = r.eTag || null;
       fusionner();
-    }
-  })().finally(() => { enregistrement = null; });
+    } catch (e2) { modifie = true; throw e2; }
+  }
+}
+export function enregistrer() {
+  if (arrete) return Promise.resolve();
+  if (enregistrement) return enregistrement;
+  enregistrement = (async () => {
+    try {
+      do { await ecrireUneFois(); } while (modifie && !arrete);   // changements arrivés pendant l'écriture
+    } catch (e) {
+      // échec (réseau, OneDrive) : le changement reste à écrire ; nouvel essai dans une minute
+      if (modifie && !arrete) setTimeout(() => enregistrer().catch(() => {}), 60000);
+      throw e;
+    } finally { enregistrement = null; }
+  })();
   return enregistrement;
 }
+// passage en arrière-plan ou fermeture : écrire ce qui reste (le journal n'est pas gardé sur l'appareil)
+const auRevoir = () => { if (modifie && !arrete) enregistrer().catch((e) => console.warn("journal", e)); };
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") auRevoir(); });
+window.addEventListener("pagehide", auRevoir);
 
 const decisionDe = (cle) => { const d = fusion.decisions[cle]; return d && d.nom !== null ? d : null; };
 

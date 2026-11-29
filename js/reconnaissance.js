@@ -18,7 +18,10 @@ let ort = null, yunet = null, arcface = null, refs = null, seuils = null;
 // empreintes) : un fichier remplacé dans OneDrive est repris. Écrit en flux (pas de double copie en mémoire), taille
 // contrôlée, anciennes versions effacées. Effacé à la déconnexion (empreintes des visages).
 export const CACHE_DONNEES = "pf-donnees-v1";
+let arrete = false;
+export function arreter() { arrete = true; }   // déconnexion : plus rien n'est écrit dans le cache
 async function fichierGarde(chemin, progres, version = "") {
+  if (arrete) throw new Error("déconnexion en cours");
   const cache = await caches.open(CACHE_DONNEES);
   const base = location.origin + "/__pf/" + chemin;
   const versions = (await cache.keys()).filter((r) => r.url === base || r.url.startsWith(base + "?v="));
@@ -39,6 +42,7 @@ async function fichierGarde(chemin, progres, version = "") {
     let recu = 0;
     const compteur = new TransformStream({ transform(m, c) { recu += m.length; progres?.(recu, taille); c.enqueue(m); } });
     await cache.put(cle, new Response(reponse.body.pipeThrough(compteur)));
+    if (arrete) { await caches.delete(CACHE_DONNEES); throw new Error("déconnexion en cours"); }
     if (taille && recu !== taille) { await cache.delete(cle); throw new Error(`Téléchargement incomplet (${chemin}) : réessayez plus tard.`); }
     deja = await cache.match(cle);
   }

@@ -62,8 +62,11 @@ export function deriver() {
     const app = (p.app || "").toLowerCase();
     let tel = null;
     for (const [qui, motifs] of tels) if (app && motifs.some((m) => correspond(m, app, p.dt, cl))) { tel = qui; break; }
-    const tousNoms = new Set([...nomsF, ...nomsSur]);
-    const ac = dossiersAc.some((d) => cl.startsWith(d)) && ![...tousNoms].some((n) => foyer.has(n));
+    // photo « à part » : dossiers choisis, sans personne du foyer ; avec les noms donnés à la main et les noms sûrs
+    // proposés (ac), ou à la main seulement quand « Noms proposés automatiquement : Aucun » est choisi (acManuel)
+    const dansDossierAc = dossiersAc.some((d) => cl.startsWith(d));
+    const ac = dansDossierAc && ![...nomsF, ...nomsSur].some((n) => foyer.has(n));
+    const acManuel = dansDossierAc && ![...nomsF].some((n) => foyer.has(n));
     const ev = eventDe(origine, niveau2);
     const wa = reWa.test(p.nom) || cl.includes("whatsapp");
     // lieu : localité la plus proche des coordonnées GPS (liste GeoNames, hors ligne)
@@ -78,7 +81,7 @@ export function deriver() {
     const admin = etat.docs.get(p.id) || (RE_CAPTURE.test(p.nom) ? "capture" : "");
     const cats = [tel && "tel:" + tel, wa && "wa", admin && "admin"].filter(Boolean);
     if (!cats.length) cats.push("autres");
-    props.set(p.id, { chemin, nomsF, nomsSur, nomsProb, tel, ac, ev, wa, admin, cats, lieu, pays: L ? L.pays : "", lieuInfo: L, nVis: vis.length });
+    props.set(p.id, { chemin, nomsF, nomsSur, nomsProb, tel, ac, acManuel, ev, wa, admin, cats, lieu, pays: L ? L.pays : "", lieuInfo: L, nVis: vis.length });
     if (!p.q) {
       const E = evenements.get(ev) || { n: 0, debut: "", fin: "" };
       E.n++;
@@ -109,7 +112,7 @@ export function filtrer(c) {
     if (c.fin && (!p.dt || p.dt.slice(0, 7) > c.fin)) continue;
     if (c.type === "photo" && p.ty !== "i") continue;
     if (c.type === "video" && p.ty !== "v") continue;
-    if (!c.ac && pr.ac) continue;
+    if (!c.ac && (c.auto === "aucun" ? pr.acManuel : pr.ac)) continue;
     if (exclus.size && pr.cats.some((k) => exclus.has(k))) continue;
     if (c.evenement && pr.ev !== c.evenement) continue;
     if (c.lieu && (c.lieu.startsWith("p:") ? pr.pays !== c.lieu.slice(2) : pr.lieu !== c.lieu)) continue;

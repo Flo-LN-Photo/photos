@@ -48,7 +48,9 @@ export async function graph(chemin, options = {}) {
 
 // Requêtes groupées par 20 (limite de Graph) : [{ method, url, body? }] -> [{ status, body }] dans le même ordre.
 // Les éléments refusés pour surcharge (429, 503, 504) sont redemandés jusqu'à 3 fois, après le délai indiqué.
-export async function lotRequetes(requetes) {
+// Coupure en cours de route : les réponses déjà obtenues sont gardées, les autres valent { status: 0 } (non tentées)
+// et l'erreur est notée dans « sorties.erreur » ; rien de plus n'est envoyé.
+export async function lotRequetes(requetes, progres) {
   const sorties = new Array(requetes.length);
   for (let i = 0; i < requetes.length; i += 20) {
     let indices = Array.from({ length: Math.min(20, requetes.length - i) }, (_, k) => i + k);
@@ -58,7 +60,13 @@ export async function lotRequetes(requetes) {
         return { id: String(j), method: q.method, url: q.url, ...(q.body !== undefined ? { body: q.body, headers: { "Content-Type": "application/json" } } : {}) };
       });
       const rejouable = part.every((q) => q.method !== "POST");
-      const r = await graph("/$batch", { method: "POST", body: { requests: part }, rejouable });
+      let r;
+      try { r = await graph("/$batch", { method: "POST", body: { requests: part }, rejouable }); }
+      catch (e) {
+        for (let j = 0; j < requetes.length; j++) if (!sorties[j]) sorties[j] = { status: 0, body: null };
+        sorties.erreur = e;
+        return sorties;
+      }
       const aRefaire = [];
       let delai = 0;
       for (const rep of r.responses) {
@@ -71,6 +79,7 @@ export async function lotRequetes(requetes) {
       indices = aRefaire;
       if (indices.length) await attendre(Math.min(30, delai) * 1000);
     }
+    progres?.(Math.min(i + 20, requetes.length), requetes.length);
   }
   return sorties;
 }
@@ -81,14 +90,26 @@ export async function lot(adresses) {
   return reps.map((r) => (r && r.status < 300 ? r.body : null));
 }
 
-// Contenu d'un fichier du dossier d'application (via son adresse de téléchargement temporaire).
+// Contenu d'un fichier du dossier d'application (via son adresse de téléchargement temporaire). Abandon après une
+// minute sans aucune donnée reçue (et non après une durée totale : le modèle de 166 Mo peut prendre longtemps).
+const SILENCE_MAX = 60000;
 export async function lireFichierAppli(chemin) {
   // « select » sans « $ » : avec « $select », OneDrive personnel omet l'adresse de téléchargement (vérifié le 2026-11-28)
   const it = await graph(`/me/drive/special/approot:/${encodeURI(chemin)}?select=id,size,eTag,@microsoft.graph.downloadUrl`);
   if (!it["@microsoft.graph.downloadUrl"]) throw new Error(`adresse de téléchargement absente pour ${chemin}`);
-  const r = await fetch(it["@microsoft.graph.downloadUrl"], { signal: AbortSignal.timeout(300000) });
-  if (!r.ok) throw new Error(`téléchargement ${chemin} : ${r.status}`);
-  return { reponse: r, eTag: it.eTag, taille: it.size };
+  const ctrl = new AbortController();
+  let minuterie = setTimeout(() => ctrl.abort(), SILENCE_MAX);
+  const relancer = () => { clearTimeout(minuterie); minuterie = setTimeout(() => ctrl.abort(), SILENCE_MAX); };
+  let r;
+  try { r = await fetch(it["@microsoft.graph.downloadUrl"], { signal: ctrl.signal }); }
+  catch (e) { clearTimeout(minuterie); throw e; }
+  if (!r.ok) { clearTimeout(minuterie); throw new Error(`téléchargement ${chemin} : ${r.status}`); }
+  relancer();
+  const surveille = r.body.pipeThrough(new TransformStream({
+    transform(morceau, c) { relancer(); c.enqueue(morceau); },
+    flush() { clearTimeout(minuterie); },
+  }));
+  return { reponse: new Response(surveille, { headers: r.headers }), eTag: it.eTag, taille: it.size };
 }
 
 export async function lireJsonAppli(chemin, { gz = false } = {}) {

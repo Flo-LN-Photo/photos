@@ -48,7 +48,8 @@ export async function seConnecter() {
   const verif = aleatoire(48);
   const etat = aleatoire(16);
   const defi = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verif)));
-  sessionStorage.setItem("pf.pkce", JSON.stringify({ verif, etat }));
+  try { sessionStorage.setItem("pf.pkce", JSON.stringify({ verif, etat })); }
+  catch { throw new Error("Le navigateur refuse d'enregistrer la connexion (stockage du site désactivé ou navigation privée)."); }
   const p = new URLSearchParams({
     client_id: CONFIG.clientId, response_type: "code", redirect_uri: redirection(), response_mode: "query",
     scope: PORTEE, code_challenge: defi, code_challenge_method: "S256", state: etat,

@@ -60,10 +60,37 @@ $("#btn-reessayer").addEventListener("click", () => location.reload());
 $("#btn-deconnexion-probleme").addEventListener("click", () => seDeconnecterTout());
 function msgChargement(t) { $("#msg-chargement").textContent = t; }
 
+// Nouvelle version du code : installée en arrière-plan par le service worker, puis proposée (message et menu) ;
+// « Mettre à jour » l'active et recharge la page. Jamais de changement de version au milieu d'un chargement.
+let regSW = null;
+function surveillerMisesAJour() {
+  if (!("serviceWorker" in navigator)) return;
+  const avaitControleur = !!navigator.serviceWorker.controller;   // premier passage : rien à recharger
+  navigator.serviceWorker.register("sw.js").then((reg) => {
+    regSW = reg;
+    const proposer = () => {
+      if (reg.waiting && navigator.serviceWorker.controller) message("Une nouvelle version de l'application est prête.", "Mettre à jour", activerMiseAJour, 600000);
+    };
+    proposer();
+    reg.addEventListener("updatefound", () => {
+      const w = reg.installing;
+      w?.addEventListener("statechange", () => { if (w.state === "installed") proposer(); });
+    });
+  }).catch(() => {});
+  let recharge = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (avaitControleur && !recharge) { recharge = true; location.reload(); }
+  });
+}
+function activerMiseAJour() { regSW?.waiting?.postMessage({ type: "activer" }); }
+// Hors ligne : on le dit (l'application continue avec sa copie locale) ; au retour du réseau, synchronisation.
+window.addEventListener("offline", () => { if (!$("#appli").hidden) message("Hors ligne : les photos déjà chargées restent visibles, les nouvelles attendront le réseau."); });
+window.addEventListener("online", () => { if (!$("#appli").hidden) synchroniserDiscret(); });
+
 // ------------------------------------------------------------------ démarrage
 async function demarrer() {
   if (window.top !== window.self) { document.body.replaceChildren(); return; }   // jamais affichée dans le cadre d'un autre site
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  surveillerMisesAJour();
   if (history.state === "panneau") history.replaceState(null, "");   // rechargement avec un panneau ouvert
   if (CONFIG.clientId === "A_REMPLIR") { montrer("#accueil"); $("#msg-accueil").textContent = "Application pas encore inscrite auprès de Microsoft."; $("#btn-connexion").disabled = true; return; }
   try {
@@ -79,15 +106,27 @@ async function demarrer() {
   montrer("#appli");
   rafraichir();
   synchroniserDiscret();
-  // reconnaissance des nouvelles photos : journaux des appareils, puis analyse de ce qui reste
-  J.charger().then(() => { J.appliquer(); donneesChangees(); rafraichirFond(); majConfirmer(); analyseFond(); })
-    .catch((e) => console.warn("journaux de reconnaissance", e));
+  // reconnaissance des nouvelles photos : journaux des appareils, puis analyse de ce qui reste (jamais avant : des
+  // photos déjà analysées par un autre appareil seraient refaites)
+  J.charger().then(async () => {
+    journauxLus = true;
+    J.appliquer(); donneesChangees(); rafraichirFond(); majConfirmer();
+    echecsParPhoto = (await cache.lire("echecsAnalyse")) || {};
+    analyseFond();
+  }).catch((e) => console.warn("journaux de reconnaissance", e));
 }
 
 // ------------------------------------------------------------------ reconnaissance des nouvelles photos (étape 5)
 apresConstruction.push(() => J.appliquer());
-let analyseEnCours = false;
-const echouees = new Set();   // échecs de cette session : rien n'est écrit au journal, nouvel essai au prochain lancement
+let analyseEnCours = false, journauxLus = false, arretAnalyse = false;
+// Échecs d'analyse : rien n'est écrit au journal. Une photo en échec n'est plus retentée de la session ; après des
+// échecs pendant ECHECS_MAX sessions (fichier abîmé, format illisible), elle est écartée et comptée « impossible ».
+// Seules les coupures (réseau, surcharge de OneDrive) arrêtent toute l'analyse.
+const ECHECS_MAX = 3;
+const echouees = new Set();
+let echecsParPhoto = {};   // id -> nombre de sessions en échec (IndexedDB « echecsAnalyse »)
+const impossibles = () => Object.values(echecsParPhoto).filter((n) => n >= ECHECS_MAX).length;
+const coupure = (e) => !navigator.onLine || ["TypeError", "TimeoutError", "AbortError"].includes(e?.name) || [0, 429, 503, 504].includes(e?.status);
 const TELEPHONE = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 // Par défaut, seul le PC analyse les nouvelles photos (sur téléphone : 210 Mo de modèles, mémoire, batterie, données) ;
 // les téléphones reçoivent le résultat par les journaux.
@@ -111,14 +150,26 @@ function majConfirmer() {
   $("#nb-confirmer").textContent = n ? String(n) : "";
 }
 function etatAnalyse(t) { $("#etat-analyse").textContent = t; }
+function bilanEchecs() {
+  const a = impossibles(), r = [...echouees].filter((id) => (echecsParPhoto[id] || 0) < ECHECS_MAX).length;
+  return (r ? ` ; ${pluriel(r, "photo à réessayer plus tard", "photos à réessayer plus tard")}` : "")
+    + (a ? ` ; ${pluriel(a, "photo impossible à analyser", "photos impossibles à analyser")} (fichier illisible)` : "");
+}
+async function noterEchec(p) {   // une fois par session et par photo
+  if (echouees.has(p.id)) return;
+  echouees.add(p.id);
+  echecsParPhoto[p.id] = (echecsParPhoto[p.id] || 0) + 1;
+  await cache.ecrire("echecsAnalyse", echecsParPhoto);
+}
 async function analyseFond() {
-  if (analyseEnCours) return;
+  if (analyseEnCours || !journauxLus || arretAnalyse) return;
   const pause = conditionsAnalyse();
   if (pause) { etatAnalyse(pause); return; }
-  const aFaire = etat.photos.filter((p) => !p.cat && p.ty === "i" && !p.q && !J.dejaAnalysee(p.id) && !echouees.has(p.id));
-  if (!aFaire.length) { etatAnalyse(echouees.size ? `${pluriel(echouees.size, "photo", "photos")} à réessayer au prochain lancement.` : ""); return; }
+  const aFaire = etat.photos.filter((p) => !p.cat && p.ty === "i" && !p.q && !J.dejaAnalysee(p.id) && !echouees.has(p.id)
+    && (echecsParPhoto[p.id] || 0) < ECHECS_MAX);
+  if (!aFaire.length) { etatAnalyse(bilanEchecs().replace(/^ ; /, "")); return; }
   analyseEnCours = true;
-  let n = 0, echecsSuite = 0, dernier = Date.now(), fin = "";
+  let n = 0, coupuresSuite = 0, dernier = Date.now(), fin = "";
   const publier = async () => {   // journal dans OneDrive, puis affichage (différé si une photo est ouverte)
     await J.enregistrer().catch((e) => console.warn("journal", e));
     dernier = Date.now();
@@ -127,18 +178,21 @@ async function analyseFond() {
   try {
     if (!R.pret()) await R.preparer((t) => etatAnalyse(t ? "Préparation de la reconnaissance — " + t : ""));
     for (const p of aFaire) {
+      if (arretAnalyse) break;
       fin = conditionsAnalyse();
       if (fin) break;
       if (J.dejaAnalysee(p.id)) continue;   // faite entre-temps par un autre appareil (journaux relus en cours de route)
       etatAnalyse(`Analyse des nouvelles photos : ${n + 1} / ${aFaire.length}`);
       try {
         J.ajouterAnalyse(p.id, await R.analyser(p));   // aucun visage trouvé = analyse valide, enregistrée
-        n++; echecsSuite = 0;
+        n++; coupuresSuite = 0;
+        if (echecsParPhoto[p.id]) { delete echecsParPhoto[p.id]; await cache.ecrire("echecsAnalyse", echecsParPhoto); }
       } catch (e) {
-        // échec (réseau, miniature pas encore prête, surcharge) : rien n'est écrit, la photo sera retentée
+        // échec : rien n'est écrit au journal ; coupure : arrêt après 3 de suite ; autre erreur : on passe à la suivante
         console.warn("analyse", p.nom, e);
-        echouees.add(p.id);
-        if (++echecsSuite >= 3) { fin = `Analyse interrompue (${messageErreur(e)}) : elle reprendra au prochain lancement.`; break; }
+        if (coupure(e)) {   // pas comptée contre la photo : elle sera retentée au retour du réseau
+          if (++coupuresSuite >= 3) { fin = `Analyse interrompue (${messageErreur(e)}).`; break; }
+        } else await noterEchec(p);
         continue;
       }
       // journal enregistré toutes les 50 photos ou toutes les 2 minutes ; journaux des autres appareils relus aussi
@@ -151,19 +205,18 @@ async function analyseFond() {
     console.warn("reconnaissance", e);
     fin = "Reconnaissance indisponible : " + messageErreur(e) + ".";
   } finally {
-    if (J.aEnregistrer()) await publier();
-    analyseEnCours = false;
+    try { if (J.aEnregistrer() && !arretAnalyse) await publier(); }
+    catch (e) { console.warn("journal", e); }
+    finally { analyseEnCours = false; }
   }
-  etatAnalyse(fin || `${pluriel(n, "nouvelle photo analysée", "nouvelles photos analysées")}`
-    + (echouees.size ? ` ; ${nf.format(echouees.size)} à réessayer au prochain lancement.` : "."));
+  etatAnalyse(fin ? fin + bilanEchecs() : `${pluriel(n, "nouvelle photo analysée", "nouvelles photos analysées")}${bilanEchecs()}.`);
 }
 ecranConfirmer.installer({
   apres: () => { J.appliquer(); donneesChangees(); majConfirmer(); },
-  ouvrirPhoto: (id) => {
-    basculerOnglet("photos");
+  ouvrirPhoto: (id) => versPhotos(() => {
     const i = liste.findIndex((p) => p.id === id);
     if (i >= 0) ouvrir(i); else message("Cette photo est masquée par les filtres actuels.");
-  },
+  }),
   // après chaque choix : « Annuler » (la décision annulée est elle-même enregistrée, plus récente)
   annoncer: (texte, annuler) => message(texte, "Annuler", annuler, 15000),
   confirmer,
@@ -185,7 +238,7 @@ async function synchroniserDiscret(signaler = false) {
   $("#resume").classList.add("synchro");
   try {
     const n = await synchroniser();
-    if (n) { donneesChangees(); rafraichirFond(); }
+    if (n) { donneesChangees(); rafraichirFond(); analyseFond(); }   // nouvelles photos reçues : à analyser aussi
     if (signaler) message(n ? `${nf.format(n)} changement${n > 1 ? "s" : ""} reçu${n > 1 ? "s" : ""} de OneDrive.` : "Tout est à jour.");
   } catch (e) {
     console.warn("synchronisation", e);
@@ -405,13 +458,21 @@ function bloquer(oui) {
 }
 const pluriel = (n, un, plusieurs) => `${nf.format(n)} ${n > 1 ? plusieurs : un}`;
 
+// rend la date de l'opération, qui sert ensuite à la retrouver (« Annuler », menu)
 async function noterSuppression(ids) {
   const limite = Date.now() - 30 * 86400e3;
+  const date = new Date().toISOString();
   const liste0 = ((await cache.lire("suppressions")) || []).filter((x) => Date.parse(x.date) > limite);
-  await cache.ecrire("suppressions", [{ date: new Date().toISOString(), ids }, ...liste0].slice(0, 20));
+  await cache.ecrire("suppressions", [{ date, ids }, ...liste0].slice(0, 20));
+  return date;
 }
-async function oublierSuppression(date) {
-  await cache.ecrire("suppressions", ((await cache.lire("suppressions")) || []).filter((x) => x.date !== date));
+// photos restaurées : retirées de leur opération (même si d'autres ont échoué) ; opération vide oubliée
+async function oublierRestaurees(date, restaurees) {
+  if (!date || !restaurees.length) return;
+  const r = new Set(restaurees);
+  const liste0 = ((await cache.lire("suppressions")) || [])
+    .map((x) => (x.date === date ? { ...x, ids: x.ids.filter((id) => !r.has(id)) } : x)).filter((x) => x.ids.length);
+  await cache.ecrire("suppressions", liste0);
 }
 
 async function supprimer(ids) {
@@ -433,7 +494,8 @@ async function supprimer(ids) {
   try {
     message(`Mise à la corbeille de ${pluriel(n, "photo", "photos")}…`, null, null, 600000);
     const r = await mettreALaCorbeille(ids, (k, t) => $("#toast-texte").textContent = `Mise à la corbeille : ${nf.format(k)} / ${nf.format(t)}…`);
-    if (r.ok.length) { await retirer(r.ok); await noterSuppression(r.ok); }
+    const date = r.ok.length ? await noterSuppression(r.ok) : null;   // notée avant tout message (« Annuler » la retrouve)
+    if (r.ok.length) await retirer(r.ok);
     donneesChangees();
     rafraichir(true);
     const rates = [...r.echecs, ...r.nonTentes];
@@ -441,35 +503,41 @@ async function supprimer(ids) {
       + (r.echecs.length ? ` ; ${pluriel(r.echecs.length, "refusée", "refusées")} par OneDrive` : "")
       + (r.nonTentes.length ? ` ; ${pluriel(r.nonTentes.length, "non tentée", "non tentées")} (${messageErreur(r.erreur)})` : "") + ".";
     if (rates.length) message(texte, "Réessayer", () => supprimerSansDemander(rates), 60000);
-    else message(texte, "Annuler", () => restaurerPhotos(r.ok), 30000);
+    else message(texte, "Annuler", () => restaurerPhotos(r.ok, date), 30000);
     return r.ok.length > 0;
   } finally { bloquer(false); }
 }
 // nouvel essai des photos restées (déjà confirmées par l'utilisateur)
 async function supprimerSansDemander(ids) {
+  if (operationEnCours) return;
   bloquer(true);
   try {
     const r = await mettreALaCorbeille(ids);
-    if (r.ok.length) { await retirer(r.ok); await noterSuppression(r.ok); }
+    if (r.ok.length) { await noterSuppression(r.ok); await retirer(r.ok); }
     donneesChangees(); rafraichir(true);
     const reste = r.echecs.length + r.nonTentes.length;
     message(`${pluriel(r.ok.length, "photo mise", "photos mises")} à la corbeille` + (reste ? ` ; ${nf.format(reste)} toujours impossible${reste > 1 ? "s" : ""}.` : "."));
   } finally { bloquer(false); }
 }
+// date : l'opération notée sur l'appareil, d'où les photos restaurées sont retirées (même en cas d'échec partiel)
 async function restaurerPhotos(ids, date) {
+  if (operationEnCours) { message("Une opération est déjà en cours : réessayez dans un instant."); return; }
   bloquer(true);
   try {
     message(`Restauration de ${pluriel(ids.length, "photo", "photos")}…`, null, null, 600000);
     const s = await restaurer(ids, (k, t) => $("#toast-texte").textContent = `Restauration : ${nf.format(k)} / ${nf.format(t)}…`);
     await remettre(s.ok);
-    if (date && !s.echecs.length && !s.nonTentes.length) await oublierSuppression(date);
+    await oublierRestaurees(date, s.ok);
     donneesChangees(); rafraichir(true);
-    const reste = s.echecs.length + s.nonTentes.length;
-    message(reste ? `${pluriel(s.ok.length, "photo restaurée", "photos restaurées")} ; ${nf.format(reste)} à restaurer depuis la corbeille du site OneDrive.`
-      : `${pluriel(s.ok.length, "photo restaurée", "photos restaurées")}.`);
+    const texte = `${pluriel(s.ok.length, "photo restaurée", "photos restaurées")}`
+      + (s.echecs.length ? ` ; ${pluriel(s.echecs.length, "refusée", "refusées")} par OneDrive (à restaurer depuis la corbeille du site OneDrive)` : "")
+      + (s.nonTentes.length ? ` ; ${pluriel(s.nonTentes.length, "non tentée", "non tentées")} (${messageErreur(s.erreur)})` : "") + ".";
+    if (s.nonTentes.length) message(texte, "Réessayer", () => restaurerPhotos(s.nonTentes, date), 60000);
+    else message(texte);
   } finally { bloquer(false); }
 }
 async function restaurerDerniere() {
+  if (operationEnCours) { message("Une opération est déjà en cours : réessayez dans un instant."); return; }
   const op = ((await cache.lire("suppressions")) || []).find((x) => Date.parse(x.date) > Date.now() - 30 * 86400e3);
   if (!op) { message("Aucune suppression faite depuis cet appareil ces 30 derniers jours."); return; }
   const quand = new Date(op.date).toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
@@ -484,7 +552,7 @@ $("#btn-supprimer-sel").addEventListener("click", async () => {
 });
 $("#btn-supprimer-vis").addEventListener("click", async () => {
   const p = courantId && etat.parId.get(courantId);
-  if (!p) return;
+  if (!p) { message("Cette photo n'est plus dans OneDrive."); return; }
   const i = liste.findIndex((x) => x.id === courantId);
   const suivante = liste[i + 1]?.id ?? liste[i - 1]?.id ?? null;   // photo à montrer ensuite
   if (!(await supprimer([p.id]))) return;
@@ -538,7 +606,7 @@ carteVue.installer({
     const L = deriver().props.get(z.rep)?.lieuInfo;
     criteres.zone = { zoom: z.zoom, cles: z.cles, nom: L ? "autour " + de(L.nom) : "zone de la carte" };
     rafraichir();
-    basculerOnglet("photos");
+    versPhotos();
   },
 });
 // Plusieurs changements rapprochés (case cochée, liste déroulante…) : un seul recalcul par image affichée.
@@ -684,7 +752,7 @@ function choisirNom(n) {
   sugg.hidden = true;
   rafraichir();
   champ.blur();
-  basculerOnglet("photos");
+  versPhotos();
 }
 
 // ------------------------------------------------------------------ panneau des filtres
@@ -742,7 +810,11 @@ function lireFiltres() {
 $("#contenu-filtres").addEventListener("change", () => { lireFiltres(); rafraichirBientot(); });
 $("#btn-filtres").addEventListener("click", ouvrirFiltres);
 $("#btn-fermer-filtres").addEventListener("click", retour);
-$("#btn-appliquer").addEventListener("click", () => { retour(); basculerOnglet("photos"); });
+// « Fermer » le panneau : retour arrière (le panneau occupe une entrée d'historique), puis passage à Photos
+$("#btn-appliquer").addEventListener("click", () => {
+  if (history.state === "panneau") { window.addEventListener("popstate", () => setTimeout(() => versPhotos(), 0), { once: true }); history.back(); }
+  else { fermerHaut(); versPhotos(); }
+});
 $("#btn-effacer-tout").addEventListener("click", () => { criteres = criteresVides(); comptes = null; rafraichir(); });
 $("#btn-effacer-filtres").addEventListener("click", () => {
   const noms = criteres.noms;
@@ -758,6 +830,7 @@ $("#btn-menu").addEventListener("click", () => {
   if (!$("#menu").hidden) { retour(); return; }
   majInfosMenu();
   $("#reglage-analyse").value = reglageAnalyse();
+  $("#btn-mise-a-jour").hidden = !(regSW?.waiting && navigator.serviceWorker?.controller);
   $("#menu").hidden = false;
   history.pushState("panneau", "");
 });
@@ -768,6 +841,7 @@ $("#menu").addEventListener("click", async (e) => {
   $("#menu").hidden = true;
   if (history.state === "panneau") { retourSilencieux = true; history.back(); }
   if (a === "synchroniser") synchroniserDiscret(true);
+  if (a === "mise-a-jour") activerMiseAJour();
   if (a === "restaurer-suppression") restaurerDerniere();
   if (a === "recharger-base") {
     montrer("#chargement");
@@ -784,11 +858,15 @@ async function seDeconnecterTout(demander = true) {
       + "et la session Microsoft est fermée. Rien n'est supprimé dans OneDrive." }))) return;
   montrer("#chargement");
   msgChargement("Déconnexion…");
+  // plus aucune écriture des tâches de fond (analyse, journal, copie locale, modèles) après l'effacement
+  arretAnalyse = true; J.arreter(); R.arreter(); cache.bloquer();
   await cache.vider();
   await auth.seDeconnecter();   // efface jetons, réglages locaux et cache des données, puis passe par Microsoft
 }
 function majInfosMenu() {
-  $("#infos-menu").textContent = `${nf.format(etat.photos.length)} fichiers · données ${etat.version} · synchronisé le ${(etat.majLe || "").slice(0, 16).replace("T", " à ")} · ${attribution}`;
+  $("#infos-menu").textContent = `${nf.format(etat.photos.length)} fichiers · données ${etat.version} · synchronisé le ${(etat.majLe || "").slice(0, 16).replace("T", " à ")}`
+    + (J.illisibles.length ? ` · ${pluriel(J.illisibles.length, "journal d'appareil illisible", "journaux d'appareils illisibles")} (reconnaissance incomplète)` : "")
+    + ` · ${attribution}`;
 }
 
 // ------------------------------------------------------------------ onglets
@@ -800,6 +878,16 @@ function ouvrirOnglet(o) {
   if (o === "photos" && history.state === "onglet") { history.back(); return; }   // popstate ramène sur Photos
   if (o !== "photos" && ongletCourant === "photos") history.pushState("onglet", "");
   basculerOnglet(o);
+}
+// Passage à Photos décidé par le code (nom choisi, groupe de la carte, personne, événement…) : l'entrée d'historique
+// de l'onglet quitté est retirée (sinon le « retour » suivant ne ferait rien), puis « suite » s'exécute.
+function versPhotos(suite = () => {}) {
+  if (ongletCourant !== "photos" && history.state === "onglet") {
+    window.addEventListener("popstate", () => setTimeout(suite, 0), { once: true });
+    retourSilencieux = true;
+    basculerOnglet("photos");
+    history.back();
+  } else { basculerOnglet("photos"); suite(); }
 }
 function basculerOnglet(o) {
   ongletCourant = o;
@@ -829,7 +917,7 @@ function vuePersonnes() {
     el("div", { class: "personnes" }, ...comptes.map(([n, k]) => {
       const a = el("canvas", { class: "avatar", width: 96, height: 96, "data-nom": n });
       observateurAvatars.observe(a);
-      return el("button", { class: "personne", onclick: () => { criteres.noms = [n]; rafraichir(); basculerOnglet("photos"); } },
+      return el("button", { class: "personne", onclick: () => { criteres.noms = [n]; rafraichir(); versPhotos(); } },
         a, el("span", {}, n), el("small", {}, nf.format(k) + " photos"));
     })));
 }
@@ -872,7 +960,7 @@ function vueEvenements() {
   const d = deriver();
   const evs = [...d.evenements.entries()].sort((a, b) => (b[1].fin || "").localeCompare(a[1].fin || ""));
   $("#vue-evenements").replaceChildren(el("div", { class: "evenements" }, ...evs.map(([k, E]) =>
-    el("button", { class: "evenement", onclick: () => { criteres.evenement = k; rafraichir(); basculerOnglet("photos"); } },
+    el("button", { class: "evenement", onclick: () => { criteres.evenement = k; rafraichir(); versPhotos(); } },
       el("span", {}, k), el("small", {}, `${nf.format(E.n)} · ${(E.debut || "").slice(0, 4)}${E.fin && E.fin.slice(0, 4) !== (E.debut || "").slice(0, 4) ? "–" + E.fin.slice(0, 4) : ""}`)))));
 }
 
@@ -880,11 +968,12 @@ function vueEvenements() {
 // courantId : identifiant de la photo affichée, seule référence pour supprimer, envoyer ou ouvrir dans OneDrive ;
 // courant : sa position dans la liste, pour ‹ › (la liste ne change pas sous la visionneuse : voir rafraichirFond).
 let courant = -1, courantId = null, cadres = true;
-async function ouvrir(i) {
-  const p = liste[i];
-  if (!p) return;
+// sens : -1 ou 1 pour ‹ › ; les photos disparues entre-temps (synchronisation différée) sont alors sautées
+async function ouvrir(i, sens = 0) {
   const d = deriver();
-  const pr = d.props.get(p.id);
+  let p = liste[i], pr = p && d.props.get(p.id);
+  while (p && !pr && sens) { i += sens; p = liste[i]; pr = p && d.props.get(p.id); }
+  if (!p) return;
   if (!pr) { message("Cette photo n'est plus dans OneDrive."); return; }
   courant = i;
   courantId = p.id;
@@ -918,7 +1007,7 @@ async function ouvrir(i) {
     lieu ? el("p", { class: "petit" }, `Lieu : ${libelle(lieu)} (${p.lat.toFixed(4)}, ${p.lon.toFixed(4)})`) : null,
     el("p", {}, el("button", { onclick: () => ouvrirOneDrive(p.id) }, p.ty === "v" ? "Lire dans OneDrive" : "Ouvrir dans OneDrive")),
   ].filter(Boolean));
-  const u = await mini.adresse(p.id, "c1600x1600");
+  const u = await mini.adresse(p.id, "c1600x1600").catch(() => "");   // échec : la vignette déjà affichée reste
   if (courantId === p.id && u) img.src = u;
 }
 async function ouvrirOneDrive(id) {
@@ -960,10 +1049,14 @@ window.addEventListener("popstate", () => {
 });
 $("#btn-fermer-vis").addEventListener("click", retour);
 envoi.installer({ retour });
-$("#btn-envoyer-vis").addEventListener("click", () => { const p = courantId && etat.parId.get(courantId); if (p && !operationEnCours) envoi.ouvrirEnvoi(p); });
+$("#btn-envoyer-vis").addEventListener("click", () => {
+  const p = courantId && etat.parId.get(courantId);
+  if (!p) { message("Cette photo n'est plus dans OneDrive."); return; }
+  if (!operationEnCours) envoi.ouvrirEnvoi(p);
+});
 $("#btn-cadres").addEventListener("click", () => { cadres = !cadres; $("#vis-visages").hidden = !cadres; });
-$("#vis-prec").addEventListener("click", () => courant > 0 && ouvrir(courant - 1));
-$("#vis-suiv").addEventListener("click", () => courant >= 0 && courant < liste.length - 1 && ouvrir(courant + 1));
+$("#vis-prec").addEventListener("click", () => courant > 0 && ouvrir(courant - 1, -1));
+$("#vis-suiv").addEventListener("click", () => courant >= 0 && courant < liste.length - 1 && ouvrir(courant + 1, 1));
 document.addEventListener("keydown", (e) => {
   if ($("#visionneuse").hidden) return;
   if (envoi.ouvert()) { if (e.key === "Escape") retour(); return; }

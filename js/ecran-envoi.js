@@ -6,6 +6,16 @@ const ESSAI = location.pathname.endsWith("essai.html");   // crochets de vérifi
 let src = null, bmp = null, petit = null, etatEnvoi = E.etatInitial(), fichier = null, photo = null, jeton = 0, minuterie = null;
 let vue = { k: 1, ox: 0, oy: 0 };   // passage image -> aperçu
 const APERCU_MAX = 1600;   // l'aperçu (recadrage au doigt) est dessiné depuis une copie réduite : pas de saccades
+// Erreur en français pour l'utilisateur (le détail reste dans la console).
+function enClair(e) {
+  console.warn("envoi", e);
+  if (!navigator.onLine) return "pas de connexion Internet";
+  if (e?.name === "NotAllowedError") return "le partage a été refusé par le téléphone ou le navigateur";
+  if (e?.name === "InvalidStateError" || e?.name === "EncodingError") return "image illisible (format non pris en charge)";
+  if (e?.name === "TypeError" || e?.name === "AbortError") return "pas de réponse de OneDrive (connexion ?)";
+  const m = e?.message || "";
+  return /[à-ÿ]/i.test(m) ? m : "erreur inattendue";
+}
 
 export const ouvert = () => !$("#envoi").hidden;
 
@@ -40,7 +50,7 @@ export async function ouvrirEnvoi(p) {
     await produire();
   } catch (e) {
     console.error(e);
-    etatTexte("Impossible de préparer cette photo : " + (e.message || e));
+    etatTexte("Impossible de préparer cette photo : " + enClair(e) + ".");
   }
 }
 
@@ -204,6 +214,13 @@ function aPreparer() {
   lot.fichiers = [];
   const { taille, sansGps, videos, gardees } = choixLot();
   const mobile = navigator.connection?.type === "cellular";
+  // ce qui part réellement, selon les réglages (les originaux dans OneDrive ne changent jamais)
+  $("#envoi-lot-explication").textContent = (taille === "origine" && !sansGps
+    ? "Les photos partent telles quelles : fichiers d'origine, avec leurs informations (date, appareil, position GPS) et leur nom."
+    : `Chaque photo est ${taille === "origine" ? "réencodée en taille d'origine" : "réduite et réencodée"} sur l'appareil, sans ses informations (date, appareil, position GPS)`
+      + (sansGps ? ", avec un nom neutre." : ", avec son nom d'origine."))
+    + (!sansGps && videos.length ? " Les vidéos partent telles quelles, avec leur position GPS." : "")
+    + " Les originaux dans OneDrive ne changent pas.";
   $("#envoi-lot-info").textContent = `${gardees.length} à envoyer`
     + (sansGps && videos.length ? ` ; ${videos.length} vidéo${videos.length > 1 ? "s" : ""} laissée${videos.length > 1 ? "s" : ""} de côté (les vidéos gardent leur position GPS : décochez la case pour les envoyer quand même)` : "")
     + (lot.photos.length >= MAX_LOT ? ` (limité à ${MAX_LOT} par envoi)` : "")
@@ -260,7 +277,7 @@ export function installer({ retour }) {
     try {
       const r = await E.partager(lot.fichiers);
       if (r === "telecharge") $("#envoi-lot-info").textContent = "Le partage n'est pas disponible ici : les photos ont été téléchargées.";
-    } catch (e) { $("#envoi-lot-info").textContent = "Envoi impossible : " + (e.message || e); }
+    } catch (e) { $("#envoi-lot-info").textContent = "Envoi impossible : " + enClair(e) + "."; }
   });
   $("#btn-telecharger-lot").addEventListener("click", () => lot.fichiers.forEach((f) => E.telecharger(f)));
   $("#envoi-cadre").replaceChildren(...E.CADRES.map(([v, lib]) => Object.assign(document.createElement("option"), { value: v, textContent: lib })));
@@ -299,7 +316,7 @@ export function installer({ retour }) {
     try {
       const r = await E.partager([fichier]);
       if (r === "telecharge") etatTexte("Le partage n'est pas disponible ici : la photo a été téléchargée.");
-    } catch (e) { etatTexte("Envoi impossible : " + (e.message || e)); }
+    } catch (e) { etatTexte("Envoi impossible : " + enClair(e) + "."); }
   });
   $("#btn-telecharger").addEventListener("click", () => { if (fichier) E.telecharger(fichier); });
   window.addEventListener("resize", () => { if (ouvert() && bmp) apercu(); });

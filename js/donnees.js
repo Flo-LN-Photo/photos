@@ -205,8 +205,10 @@ export async function synchroniser(progres = () => {}) {
   const brut = etat._brut;
   let url = brut.delta, n = 0, pages = 0, complet = false;
   const vus = new Set();
-  // photos retirées : un élément qui revient (restauré depuis la corbeille, remis dans Images) en ressort
-  const sup = new Set(brut.supprimes);
+  // photos retirées : un élément qui revient (restauré depuis la corbeille, remis dans Images) en ressort.
+  // Les changements décidés ici sont notés à part et appliqués à la fin sur l'état du moment : une suppression ou une
+  // restauration faite depuis l'appareil pendant la synchronisation n'est pas écrasée.
+  const sup = new Set(brut.supprimes), ajoutesSup = new Set(), retiresSup = new Set();
   for (;;) {
     let r;
     try { r = await graph(url); }
@@ -221,7 +223,7 @@ export async function synchroniser(progres = () => {}) {
       if (it.deleted) {
         if (brut.ajouts[it.id]) delete brut.ajouts[it.id];
         if (etat.dossiers.has(it.id)) brut.dossiersMaj[it.id] = null;
-        else sup.add(it.id);
+        else { sup.add(it.id); ajoutesSup.add(it.id); retiresSup.delete(it.id); }
         n++;
       } else if (it.folder) {
         if (it.id !== etat.racine) brut.dossiersMaj[it.id] = [it.name, it.parentReference?.id];
@@ -229,6 +231,7 @@ export async function synchroniser(progres = () => {}) {
         const mime = it.file.mimeType || "";
         if (!(it.image || it.video || it.photo || mime.startsWith("image/") || mime.startsWith("video/"))) continue;
         const revenu = sup.delete(it.id);
+        if (revenu) { retiresSup.add(it.id); ajoutesSup.delete(it.id); }
         const connu = etat.parId.get(it.id);
         // un élément connu revient dans le delta s'il a changé (déplacé, renommé, modifié) ou s'il a été restauré
         if (revenu || !connu || connu.dos !== it.parentReference?.id || connu.nom !== it.name || connu.taille !== it.size) {
@@ -243,9 +246,12 @@ export async function synchroniser(progres = () => {}) {
     else { brut.delta = r["@odata.deltaLink"]; break; }
   }
   if (complet) {  // ce qui n'a pas été revu n'existe plus
-    for (const id of etat.parId.keys()) if (!vus.has(id)) sup.add(id);
+    for (const id of etat.parId.keys()) if (!vus.has(id)) ajoutesSup.add(id);
   }
-  brut.supprimes = [...sup];
+  const final = new Set(brut.supprimes);   // état actuel (l'appareil a pu supprimer ou restaurer pendant ce temps)
+  for (const id of ajoutesSup) final.add(id);
+  for (const id of retiresSup) final.delete(id);
+  brut.supprimes = [...final];
   brut.majLe = new Date().toISOString().slice(0, 19);
   await cache.ecrire("brut", brut);
   construire(brut);
