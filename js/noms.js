@@ -10,7 +10,11 @@ import { etat } from "./donnees.js";
 import { nomAppareil } from "./outils.js";
 
 const FICHIER = "noms.json";
-let renommages = {}, eTag = null;
+let renommages = {}, nonReconnus = {}, eTag = null;
+// « Ne plus chercher cette personne » (comme « à ne pas reconnaître » de Qui est-ce) : non_reconnus = { nom: { oui, date } }.
+// La reconnaissance ne la propose plus ; les visages nommés à la main gardent leur nom.
+export const estNonReconnu = (nom) => !!nom && !!nonReconnus[nom]?.oui;
+export const listeNonReconnus = () => Object.keys(nonReconnus).filter((n) => nonReconnus[n].oui);
 
 export function canon(nom) {
   let n = nom;
@@ -28,20 +32,22 @@ export async function charger() {
   try {
     const { donnees, eTag: t } = await lireJsonAppli(FICHIER);
     renommages = fusionner({}, donnees.renommages);
+    nonReconnus = fusionner({}, donnees.non_reconnus);
     eTag = t;
-  } catch (e) { if (e.status !== 404) throw e; renommages = {}; eTag = null; }
+  } catch (e) { if (e.status !== 404) throw e; renommages = {}; nonReconnus = {}; eTag = null; }
 }
 
 async function ecrire() {
   for (let essai = 0; essai < 3; essai++) {
     try {
-      const r = await ecrireFichierAppli(FICHIER, JSON.stringify({ version: 1, renommages }), eTag, { creation: !eTag });
+      const r = await ecrireFichierAppli(FICHIER, JSON.stringify({ version: 1, renommages, non_reconnus: nonReconnus }), eTag, { creation: !eTag });
       eTag = r.eTag || null;
       return;
     } catch (e) {
       if (e.status !== 412 && e.status !== 409) throw e;
       const { donnees, eTag: t } = await lireJsonAppli(FICHIER);   // écrit ailleurs entre-temps : fusion puis nouvel essai
       renommages = fusionner(renommages, donnees.renommages);
+      nonReconnus = fusionner(nonReconnus, donnees.non_reconnus);
       eTag = t;
     }
   }
@@ -51,9 +57,12 @@ async function ecrire() {
 // ancien -> nouveau (nouveau peut être un nom existant : réunion). Une chaîne qui reviendrait sur elle-même est coupée.
 // En cas d'échec de l'écriture, rien ne change (ni ici, ni dans OneDrive).
 async function changer(modifier) {
-  const avant = structuredClone(renommages);
+  const avant = structuredClone(renommages), avantNR = structuredClone(nonReconnus);
   modifier();
-  try { await ecrire(); } catch (e) { renommages = avant; throw e; }
+  try { await ecrire(); } catch (e) { renommages = avant; nonReconnus = avantNR; throw e; }
+}
+export function nePlusChercher(nom, oui) {
+  return changer(() => { nonReconnus[nom] = { oui: !!oui, date: new Date().toISOString(), appareil: nomAppareil() }; });
 }
 export function renommer(ancien, nouveau) {
   return changer(() => {
@@ -70,14 +79,18 @@ export function annuler(ancien) {
 // Appliqué après chaque mise à jour des visages (journal.appliquer) : les noms sont remplacés sur place (l'opération
 // est idempotente ; un renommage arrivé plus tard s'applique au passage suivant).
 export function appliquer() {
-  if (!Object.keys(renommages).length) return false;
+  if (!Object.keys(renommages).length && !Object.keys(nonReconnus).length) return false;
   let change = false;
   const c = (n) => { const x = n ? canon(n) : n; if (x !== n) change = true; return x; };
   for (const vs of etat.visages.values()) for (const v of vs) {
     if (v.nom) v.nom = c(v.nom);
     if (v.auto) v.auto = c(v.auto);
+    if (v.autoMasque) v.autoMasque = c(v.autoMasque);
     if (v.nomCatalogue) v.nomCatalogue = c(v.nomCatalogue);
     if (v.top) v.top = v.top.map(([n, s]) => [c(n), s]);
+    // personne qu'on ne cherche plus : son nom proposé est masqué (et revient si on la cherche de nouveau)
+    if (v.auto && estNonReconnu(v.auto)) { v.autoMasque = v.auto; v.auto = null; change = true; }
+    else if (v.autoMasque && !v.auto && !estNonReconnu(v.autoMasque)) { v.auto = v.autoMasque; delete v.autoMasque; change = true; }
   }
   const nais = etat.naissances || {};
   for (const [a] of actifs()) { const b = canon(a); if (nais[a] && !nais[b]) nais[b] = nais[a]; }

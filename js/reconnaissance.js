@@ -153,7 +153,7 @@ function signature() {
   let n = 0, h = 0;
   for (const vs of etat.visages.values()) for (const v of vs) if (v.k !== undefined && v.nom) { n++; for (let i = 0; i < v.nom.length; i++) h = (h * 31 + v.nom.charCodeAt(i)) | 0; }
   const { recents, ajouts } = J.exemples();
-  return `${n}:${h}:${recents.map((x) => x.photo + x.k + x.nom).join("|")}:${ajouts.filter((a) => a.e).map((a) => a.cle + a.nom).join("|")}`;
+  return `${n}:${h}:${recents.map((x) => x.photo + x.k + x.nom).join("|")}:${ajouts.filter((a) => a.e).map((a) => a.cle + a.nom).join("|")}:${N.listeNonReconnus().join("|")}`;
 }
 export async function majReferences() {
   if (!arcface || signature() === signatureRefs) return false;
@@ -199,7 +199,7 @@ async function executer(nom, tenseur, forme) {
 const enAnnees = (d) => { const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(d || ""); return m ? (Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000 + 719163) / 365.2425 : NaN; };
 
 function construireReferences(emb, appris = []) {
-  const nonAppris = new Set(seuils.non_appris);
+  const nonAppris = new Set([...(seuils.non_appris || []), ...N.listeNonReconnus()]);   // + « ne plus chercher » (noms.js)
   const dateContenu = new Map();
   for (const p of etat.photos) if (typeof p.c === "number" && p.c >= 0 && !dateContenu.has(p.c)) dateContenu.set(p.c, p.dt);
   const noms = [], index = new Map(), lignes = [], proprio = [], annees = [];

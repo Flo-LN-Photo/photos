@@ -112,8 +112,23 @@ function afficher() {
     el("details", { class: "marge fiche-renommer" }, el("summary", {}, "Renommer, ou réunir avec un autre nom…"),
       el("datalist", { id: "fiche-noms" }, ...noms.filter((n) => n !== f.nom).map((n) => el("option", { value: n }))),
       el("div", { class: "ligne-outils" }, champ, el("button", { onclick: () => renommer(champ.value) }, "Valider")),
-      el("p", { class: "petit" }, "Un nom qui existe déjà réunit les deux personnes : toutes les photos passent à ce nom, sur tous les appareils."))
+      el("p", { class: "petit" }, "Un nom qui existe déjà réunit les deux personnes : toutes les photos passent à ce nom, sur tous les appareils.")),
+    el("p", { class: "marge" }, el("button", { onclick: () => basculerRecherche(f.nom) },
+      N.estNonReconnu(f.nom) ? "Chercher de nouveau cette personne" : "Ne plus chercher cette personne"),
+    el("span", { class: "petit" }, N.estNonReconnu(f.nom) ? " L'appli ne propose plus ce nom automatiquement." : ""))
   );
+}
+
+async function basculerRecherche(nom) {
+  const arreter = !N.estNonReconnu(nom);
+  if (arreter && !(await confirmer({ titre: `Ne plus chercher ${nom} ?`, bouton: "Ne plus chercher", danger: false,
+    texte: "L'appli ne proposera plus ce nom automatiquement, sur aucun appareil (les noms proposés jusqu'ici sont retirés). Les visages nommés à la main gardent leur nom. On peut revenir en arrière ici." }))) return;
+  try { await N.nePlusChercher(nom, arreter); }
+  catch (e) { message("Impossible pour l'instant : " + (e.message || e)); return; }
+  noter("personne", arreter ? `Ne plus chercher « ${nom} »` : `Chercher de nouveau « ${nom} »`);
+  apres();
+  rafraichir();
+  message(arreter ? `${nom} ne sera plus proposé automatiquement.` : `${nom} sera de nouveau proposé.`, null, null, 4000);
 }
 
 export function rafraichir() {
