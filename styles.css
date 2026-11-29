@@ -263,7 +263,13 @@ button.danger { background: #c62828; border-color: #c62828; color: #fff; }
 /* visage désigné par son nom sous la photo (survol à la souris, appui au téléphone) */
 #vis-visages .cadre.surligne { border: 3px solid #ffd76a; border-style: solid; box-shadow: 0 0 0 2px rgba(0,0,0,.55), 0 0 18px rgba(255,215,106,.8); z-index: 1; }
 #vis-visages .cadre.surligne span { background: #ffd76a; color: #000; }
-#vis-visages.seul .cadre:not(.surligne) { display: none; }
+/* par défaut, aucun cadre : seulement le visage désigné par son nom, et ceux à nommer ou à confirmer si l'option est cochée */
+#vis-visages .cadre { display: none; }
+#vis-visages .cadre.surligne, #vis-visages.incertains .cadre.incertain, #vis-visages .cadre.trace { display: block; }
+/* tracé d'un cadre autour d'un visage oublié */
+#vis-visages.dessin { pointer-events: auto; cursor: crosshair; touch-action: none; outline: 2px dashed #ffd76a; outline-offset: -2px; }
+#vis-visages.dessin .cadre { pointer-events: none; }
+#vis-visages .cadre.trace { border: 2px solid #ffd76a; background: rgba(255,215,106,.15); }
 #vis-infos .puce.actif { background: #ffd76a; color: #000; }
 .vis-reco { color: #ffd76a !important; }
 /* coupe d'une vidéo */
