@@ -268,8 +268,8 @@ async function executer(nom, tenseur, forme) {
 // ------------------------------------------------------------------ références : visages nommés dans le catalogue
 const enAnnees = (d) => { const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(d || ""); return m ? (Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000 + 719163) / 365.2425 : NaN; };
 
-function construireReferences(emb, appris = []) {
-  const nonAppris = new Set([...(seuils.non_appris || []), ...N.listeNonReconnus()]);   // + « ne plus chercher » (noms.js)
+export function construireReferences(emb, appris = [], s = seuils) {   // exportée pour les tests
+  const nonAppris = new Set([...(s.non_appris || []), ...N.listeNonReconnus()]);   // + « ne plus chercher » (noms.js)
   const dateContenu = new Map();
   for (const p of etat.photos) if (typeof p.c === "number" && p.c >= 0 && !dateContenu.has(p.c)) dateContenu.set(p.c, p.dt);
   const noms = [], index = new Map(), lignes = [], proprio = [], annees = [];
@@ -281,10 +281,14 @@ function construireReferences(emb, appris = []) {
   const ajoutes = appris.filter((x) => !nonAppris.has(x.nom) && x.e.length === 512);
   const R = new Float32Array((lignes.length + ajoutes.length) * 512);
   lignes.forEach((k, i) => R.set(emb.subarray(k * 512, k * 512 + 512), i * 512));
-  ajoutes.forEach((x, i) => { R.set(x.e, (lignes.length + i) * 512); proprio.push(numero(x.nom)); annees.push(enAnnees(x.dt)); lignes.push(-1); });
+  // position fixée AVANT la boucle (lignes s'allonge dedans : l'ancien calcul sortait du tableau dès le 1er exemple
+  // appris, et la préparation de la reconnaissance échouait ; trouvé au premier recalcul sur les vraies données, 29/11)
+  const debut = lignes.length;
+  ajoutes.forEach((x, i) => { R.set(x.e, (debut + i) * 512); proprio.push(numero(x.nom)); annees.push(enAnnees(x.dt)); lignes.push(-1); });
   const nais = {};
   for (const [n, [tot, prob]] of Object.entries(etat.naissances || {})) nais[n] = [enAnnees(tot), enAnnees(prob)];
-  refs = { R, noms, proprio: Int32Array.from(proprio), annees: Float64Array.from(annees), n: lignes.length, nais, top: seuils.top || 3 };
+  refs = { R, noms, proprio: Int32Array.from(proprio), annees: Float64Array.from(annees), n: lignes.length, nais, top: s.top || 3 };
+  return refs;
 }
 // Références confiées au fil de calcul (transférées : le fil principal ne garde plus les ≈ 35 Mo) ; sinon gardées ici.
 async function confierReferences() {
