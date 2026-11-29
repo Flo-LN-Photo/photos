@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.svc.ms https://*.1drv.com https://*.livefilestore.com https://*.onedrive.com https://*.microsoftpersonalcontent.com https://*.sharepoint.com https://tile.openstreetmap.org; connect-src 'self' https://graph.microsoft.com https://login.microsoftonline.com https://*.1drv.com https://*.livefilestore.com https://*.onedrive.com https://*.microsoftpersonalcontent.com https://*.sharepoint.com https://*.svc.ms; media-src 'self' blob: https://*.1drv.com https://*.livefilestore.com https://*.onedrive.com https://*.microsoftpersonalcontent.com https://*.sharepoint.com https://*.svc.ms; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.svc.ms https://*.1drv.com https://*.livefilestore.com https://*.onedrive.com https://*.microsoftpersonalcontent.com https://*.sharepoint.com https://tile.openstreetmap.org; connect-src 'self' https://graph.microsoft.com https://login.microsoftonline.com https://*.1drv.com https://*.livefilestore.com https://*.onedrive.com https://*.microsoftpersonalcontent.com https://*.sharepoint.com https://*.svc.ms; media-src 'self' blob: https://*.1drv.com https://*.livefilestore.com https://*.onedrive.com https://*.microsoftpersonalcontent.com https://*.sharepoint.com https://*.svc.ms; worker-src 'self' blob:; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#1f2a36">
 <title>Photos famille</title>
@@ -71,12 +71,17 @@
   <section id="vue-carte" class="vue" hidden></section>
   <section id="vue-albums" class="vue" hidden></section>
   <section id="vue-confirmer" class="vue" hidden></section>
+  <section id="vue-papiers" class="vue" hidden></section>
+  <section id="vue-musique" class="vue" hidden></section>
+  <div id="mini-lecteur" hidden></div>
   <nav id="onglets">
     <button data-onglet="photos" class="actif">Photos</button>
     <button data-onglet="personnes">Personnes</button>
     <button data-onglet="evenements">Événements</button>
     <button data-onglet="carte">Carte</button>
     <button data-onglet="albums">Albums</button>
+    <button data-onglet="papiers">Papiers</button>
+    <button data-onglet="musique">Musique</button>
     <button data-onglet="confirmer" id="onglet-confirmer" hidden aria-label="Visages à confirmer"><span class="long">À confirmer</span><span class="court">Visages</span> <span id="nb-confirmer" class="pastille"></span></button>
   </nav>
 </div>
@@ -156,6 +161,14 @@
   <div id="nommer-corps"></div>
   <div class="pied"><button id="nommer-fermer">Fermer</button></div>
 </dialog>
+
+<dialog id="choix-liste">
+  <h2>Ajouter</h2>
+  <p class="petit" id="choix-liste-titre"></p>
+  <div id="choix-liste-corps"></div>
+  <div class="pied"><button id="choix-liste-fermer">Fermer</button></div>
+</dialog>
+<audio id="lecteur-audio" preload="auto" hidden></audio>
 
 <dialog id="choix-album">
   <h2>Ajouter à un album</h2>

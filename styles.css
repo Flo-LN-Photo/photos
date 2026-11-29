@@ -111,7 +111,13 @@ select.puce-filtre { appearance: none; -webkit-appearance: none; padding-right: 
 
 #onglets { display: flex; border-top: 1px solid var(--trait); background: var(--surface); padding-bottom: env(safe-area-inset-bottom); }
 #onglets button { flex: 1; border: 0; border-radius: 0; background: none; padding: 12px 0; color: var(--doux); min-width: 0; }
-@media (max-width: 599px) { #onglets button { font-size: 12.5px; padding: 12px 1px; letter-spacing: -.2px; white-space: nowrap; } #onglets .long { display: none; } }
+/* au téléphone, 7 à 8 onglets depuis Papiers et Musique : la barre défile de côté (l'onglet actif est ramené en vue) */
+@media (max-width: 599px) {
+  #onglets { overflow-x: auto; scrollbar-width: none; }
+  #onglets::-webkit-scrollbar { display: none; }
+  #onglets button { flex: 1 0 auto; font-size: 12.5px; padding: 12px 9px; letter-spacing: -.2px; white-space: nowrap; }
+  #onglets .long { display: none; }
+}
 @media (min-width: 600px) { #onglets .court { display: none; } }
 #onglets button.actif { color: var(--accent); font-weight: 600; }
 .vue { flex: 1; overflow-y: auto; }
@@ -305,4 +311,62 @@ button.danger { background: #c62828; border-color: #c62828; color: #fff; }
 /* filtres avancés : plusieurs personnes, ET / OU */
 .noms-filtre { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .noms-filtre .puce button { min-height: 36px; }
+/* Papiers et Musique : sans la recherche ni les filtres des photos */
+#appli[data-espace="papiers"] :is(#barre, #barre-selection, #bandeau, #resume, #etat-reco, #frise),
+#appli[data-espace="musique"] :is(#barre, #barre-selection, #bandeau, #resume, #etat-reco, #frise) { display: none !important; }
+.papiers-tete { position: sticky; top: 0; z-index: 2; background: var(--fond); padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top)); }
+.papiers-tete input { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--trait); border-radius: 22px; padding: 10px 14px; }
+.papiers-liste { display: flex; flex-direction: column; gap: 4px; padding: 0 12px 12px; }
+.papier-ligne { display: flex; align-items: center; gap: 10px; text-align: left; min-height: 52px; padding: 8px 10px; }
+.papier-texte { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.papier-nom { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.papier-texte small { color: var(--doux); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.papier-badge { flex: none; width: 58px; text-align: center; font-size: 11px; font-weight: 600; border-radius: 6px; padding: 4px 0; background: var(--puce); color: var(--accent); }
+.papier-badge.dossier { background: #f4e3b5; color: #6b4e00; }
+.papier-badge.pdf { background: #fbe0de; color: #a4261b; }
+.papier-badge.office { background: #dde8fb; color: #1f4e9c; }
+.papier-badge.image, .papier-badge.vignette { background: #dff3e4; color: #1e6b35; }
+@media (prefers-color-scheme: dark) {
+  .papier-badge.dossier { background: #4a3c14; color: #f4d98a; } .papier-badge.pdf { background: #4d2120; color: #ffb4ab; }
+  .papier-badge.office { background: #1e3157; color: #b3ccff; } .papier-badge.image, .papier-badge.vignette { background: #1f3b28; color: #a8e2b6; }
+}
+.papiers-fil { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font-size: 14px; }
+button.lien { border: 0; background: none; padding: 4px 2px; color: var(--accent); text-decoration: underline; min-height: 32px; }
+.papier-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.papier-actions a.bouton { display: inline-block; text-decoration: none; color: inherit; background: var(--surface); border: 1px solid var(--trait); border-radius: 10px; padding: 8px 14px; }
+.papier-actions a.bouton[aria-disabled="true"] { opacity: .5; pointer-events: none; }
+.papier-actions button.actif, .lecteur-commandes button.actif { border-color: var(--accent); color: var(--accent); background: var(--puce); font-weight: 600; }
+.papier-contenu { padding: 0 12px 16px; }
+.papier-image { display: block; max-width: 100%; margin: 0 auto; border-radius: 6px; background: #fff; }
+.papier-pdf { display: block; width: 100%; height: calc(100dvh - 230px); min-height: 420px; border: 1px solid var(--trait); border-radius: 6px; background: #fff; }
+.papier-texte-brut { white-space: pre-wrap; word-break: break-word; background: var(--surface); border: 1px solid var(--trait); border-radius: 8px; padding: 12px; font-size: 13px; }
+.papier-son { width: 100%; }
+/* Musique */
+.lecteur { margin: 8px 12px; padding: 12px; background: var(--surface); border: 1px solid var(--trait); border-radius: 14px; display: flex; flex-direction: column; gap: 6px; }
+.lecteur-titre { display: flex; flex-direction: column; min-width: 0; }
+.lecteur-titre b, .lecteur-titre small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lecteur-titre small { color: var(--doux); }
+.lecteur input[type="range"] { width: 100%; }
+.lecteur-commandes { display: flex; justify-content: center; gap: 10px; }
+.lecteur-commandes button { min-width: 52px; min-height: 48px; font-size: 18px; }
+.morceaux { display: flex; flex-direction: column; gap: 2px; padding: 0 12px 12px; }
+.morceau { display: flex; align-items: center; gap: 4px; background: var(--surface); border: 1px solid var(--trait); border-radius: 10px; }
+.morceau.en-cours { border-color: var(--accent); }
+.morceau-lire { flex: 1; min-width: 0; border: 0; background: none; display: flex; flex-direction: column; text-align: left; padding: 8px 10px; }
+.morceau-titre { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.morceau.en-cours .morceau-titre { color: var(--accent); font-weight: 600; }
+.morceau-lire small { color: var(--doux); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.morceau button.icone { min-width: 40px; }
+.musique-carte .couverture { aspect-ratio: 2 / 1; }
+.musique-couverture { display: grid !important; place-items: center; font-size: 38px; color: var(--accent); background: var(--puce) !important; }
+#mini-lecteur { display: flex; align-items: center; gap: 2px; border-top: 1px solid var(--trait); background: var(--surface); padding: 2px 6px; }
+#mini-lecteur .mini-titre { flex: 1; min-width: 0; border: 0; background: none; text-align: left; display: flex; flex-direction: column; padding: 4px 6px; }
+#mini-lecteur .mini-titre b, #mini-lecteur .mini-titre small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#mini-lecteur .mini-titre small { color: var(--doux); font-size: 12px; }
+#choix-liste { border: 1px solid var(--trait); border-radius: 14px; background: var(--surface); color: var(--texte); width: min(92vw, 420px); padding: 18px; }
+#choix-liste::backdrop { background: rgba(0,0,0,.45); }
+#choix-liste h2 { margin: 0 0 6px; font-size: 18px; }
+#choix-liste-corps { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; max-height: 50vh; overflow-y: auto; }
+#choix-liste-corps button { text-align: left; min-height: 44px; }
+#choix-liste .pied { display: flex; justify-content: flex-end; margin-top: 12px; }
 #f-nom-ajout { width: 100%; font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--trait); background: var(--surface); color: inherit; box-sizing: border-box; }
