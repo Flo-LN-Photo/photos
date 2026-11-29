@@ -93,8 +93,41 @@ export function deriver() {
       evenements.set(ev, E);
     }
   }
+  telephoneDesVideos(props);
   derive = { photos: etat.photos, lieuxCharges: lieuxCharges(), props, evenements, lieux, pays };
   return derive;
+}
+
+// Vidéos des téléphones (demande du 2026-11-29) : OneDrive ne donne pas le modèle d'appareil d'une vidéo, qui tombait
+// donc dans « Autres ». Une vidéo sans téléphone reçoit celui de la photo la plus proche dans le temps (60 jours au
+// plus), prise dans le même dossier par le même genre d'appareil, reconnu au nom du fichier (VID_… avec IMG_…,
+// PXL_… avec PXL_…, 20231012_123456 avec la même forme).
+const FAMILLES = [[/^(IMG|VID)_\d{8}_\d{6}/i, "img"], [/^PXL_\d{8}_\d{6}/i, "pxl"], [/^\d{8}_\d{6}/, "date"]];
+const familleDe = (nom) => (FAMILLES.find(([re]) => re.test(nom)) || [])[1] || null;
+const ECART_MAX = 60 * 86400e3;
+export function telephoneDesVideos(props) {
+  const reperes = new Map();   // dossier|famille -> [[temps, téléphone]] des photos dont le téléphone est connu
+  const cle = (p) => { const f = familleDe(p.nom); return f && p.dt ? p.dos + "|" + f : null; };
+  for (const p of etat.photos) {
+    const pr = props.get(p.id), k = p.ty === "i" && pr?.tel && cle(p);
+    if (!k) continue;
+    if (!reperes.has(k)) reperes.set(k, []);
+    reperes.get(k).push([Date.parse(p.dt), pr.tel]);
+  }
+  for (const l of reperes.values()) l.sort((a, b) => a[0] - b[0]);
+  for (const p of etat.photos) {
+    if (p.ty !== "v") continue;
+    const pr = props.get(p.id), k = cle(p), l = k && reperes.get(k);
+    if (!pr || pr.tel || pr.wa || !l) continue;
+    const t = Date.parse(p.dt);
+    let bas = 0, haut = l.length;   // premier repère à t ou après
+    while (bas < haut) { const m = (bas + haut) >> 1; if (l[m][0] < t) bas = m + 1; else haut = m; }
+    const voisins = [l[bas - 1], l[bas]].filter((x) => x && Math.abs(x[0] - t) <= ECART_MAX);
+    if (!voisins.length) continue;
+    const proche = voisins.sort((a, b) => Math.abs(a[0] - t) - Math.abs(b[0] - t))[0];
+    pr.tel = proche[1];
+    pr.cats = ["tel:" + proche[1], ...pr.cats.filter((c) => c !== "autres")];
+  }
 }
 
 export function nomsDe(pr, auto) {
