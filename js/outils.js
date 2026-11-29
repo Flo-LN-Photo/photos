@@ -28,3 +28,31 @@ export function nommerAppareil(n) { try { localStorage.setItem("pf.nomAppareil",
 
 // Nom de fichier ou de dossier acceptable par OneDrive (caractères interdits remplacés, longueur bornée).
 export const nomFichier = (s) => String(s).replace(/[\\/:*?"<>|#%\u0000-\u001f]/g, "-").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 120) || "sans nom";
+
+// --------------------------------------------------------------- ajoutés pour les onglets Papiers et Musique
+// Texte simplifié pour la recherche : minuscules, sans accents, mots séparés par une seule espace.
+export const simple = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+export const taille = (o) => (o >= 1e9 ? `${(o / 1e9).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Go`
+  : o >= 1e6 ? `${(o / 1e6).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mo` : o > 0 ? `${Math.max(1, Math.round(o / 1e3))} Ko` : "0 Ko");
+export const extension = (nom) => (/\.([a-z0-9]{1,5})$/i.exec(nom || "")?.[1] || "").toLowerCase();
+
+// Enregistre un fichier sur l'appareil (dossier Téléchargements).
+export function telechargerBlob(blob, nom) {
+  const u = URL.createObjectURL(blob);
+  const a = el("a", { href: u, download: nom });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 60000);
+}
+// Partage d'un fichier (feuille de partage du téléphone) ; sans partage possible : téléchargement. -> "partage",
+// "telechargement" ou "annule".
+export async function partagerFichier(blob, nom) {
+  const f = new File([blob], nom, { type: blob.type || "application/octet-stream" });
+  if (navigator.canShare?.({ files: [f] })) {
+    try { await navigator.share({ files: [f], title: nom }); return "partage"; }
+    catch (e) { if (e.name === "AbortError") return "annule"; console.warn("partage", e); }
+  }
+  telechargerBlob(blob, nom);
+  return "telechargement";
+}

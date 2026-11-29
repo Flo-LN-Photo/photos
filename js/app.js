@@ -22,6 +22,8 @@ import * as zoom from "./zoom.js";
 import { noter, VERSION_APPLI, arreter as arreterActivite } from "./activite.js";
 import { precharger, nombreDevant, TAILLE_VISIONNEUSE } from "./prechargement.js";
 import { idsDePlage } from "./plage.js";
+import * as papiers from "./papiers.js";
+import * as musique from "./musique.js";
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...enfants) => {
@@ -291,6 +293,10 @@ async function sessionAvantAction() {
 idees.installer({ message, messageErreur, retour });
 albums.installer({ message, messageErreur, confirmer, retour, ouvrirDans, estOuvert: () => ongletCourant === "albums" });
 albums.avantActionLongue(sessionAvantAction);
+// Papiers et Musique (2026-11-29). estOuvert peut être appelé avant la déclaration de ongletCourant (plus bas) : protégé.
+const ongletEst = (o) => { try { return ongletCourant === o; } catch { return false; } };
+papiers.installer({ message, messageErreur, estOuvert: () => ongletEst("papiers") });
+musique.installer({ message, messageErreur, estOuvert: () => ongletEst("musique"), ouvrirOnglet: (o) => ouvrirOnglet(o) });
 video.installer({ message, messageErreur, confirmer, synchroniser: () => synchroniserDiscret(), sessionPrete: sessionAvantAction });
 nommer.installer({ message, confirmer, nomsFrequents: () => (comptes ||= comptesPersonnes(criteres.auto)).slice(0, 8).map(([n]) => n),
   apres: () => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond(); if (courantId) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); } } });
@@ -1196,7 +1202,7 @@ $("#menu").addEventListener("click", async (e) => {
 // locaux) et ferme la session Microsoft du navigateur. Rien n'est supprimé dans OneDrive.
 async function seDeconnecterTout(demander = true) {
   if (demander && !(await confirmer({ titre: "Se déconnecter de cet appareil ?", bouton: "Se déconnecter",
-    texte: "La copie des données de l'outil (liste des photos, noms, empreintes des visages, modèles de reconnaissance) est effacée de cet appareil, "
+    texte: "La copie des données de l'outil (liste des photos, noms, empreintes des visages, modèles de reconnaissance, papiers épinglés, musique gardée hors ligne) est effacée de cet appareil, "
       + "et la session Microsoft est fermée. Rien n'est supprimé dans OneDrive." }))) return;
   montrer("#chargement");
   msgChargement("Déconnexion…");
@@ -1242,6 +1248,15 @@ function basculerOnglet(o) {
   $("#vue-confirmer").hidden = o !== "confirmer";
   $("#vue-carte").hidden = o !== "carte";
   $("#vue-albums").hidden = o !== "albums";
+  $("#vue-papiers").hidden = o !== "papiers";
+  $("#vue-musique").hidden = o !== "musique";
+  // Papiers et Musique : la recherche, les filtres et le résumé des photos sont masqués (styles.css)
+  $("#appli").dataset.espace = o === "papiers" || o === "musique" ? o : "photos";
+  if (o !== "papiers") papiers.quitter();
+  document.querySelector(`#onglets button[data-onglet="${o}"]`)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  musique.apresChangementOnglet();
+  if (o === "papiers") { papiers.afficher(); majFrise(); return; }
+  if (o === "musique") { musique.afficher(); majFrise(); return; }
   if (o === "personnes") vuePersonnes();
   if (o === "evenements") vueEvenements();
   if (o === "confirmer") ecranConfirmer.afficher();
@@ -1433,6 +1448,9 @@ function fermerHaut() {
     // album refermé par « retour » : il n'avait pas d'entrée d'historique, celle de l'onglet est remise (audit I3)
     if (fa === "album" && ongletCourant === "albums") history.pushState("onglet", "");
   }
+  // Papiers (document, recherche, dossier) et Musique (choix de liste, recherche, collection) : même principe
+  else if ((fa = papiers.fermerHaut())) { if (ongletCourant === "papiers") history.pushState("onglet", ""); }
+  else if ((fa = musique.fermerHaut())) { if (ongletCourant === "musique") history.pushState("onglet", ""); }
   else if (modeSelection) sortirSelection();
   else ferme = false;
   if (ferme) reprendre();
