@@ -544,6 +544,20 @@ function dessiner() {
   }
   for (const [k, e] of rendues) if (!visibles.has(k)) { e.remove(); rendues.delete(k); }
   mini.garderSeulement(idsVisibles);
+  // préchargement (demande du 2026-11-29) : sous l'endroit regardé, puis depuis le haut (plus récentes d'abord)
+  let premiere = a;
+  while (premiere < lignes.length && lignes[premiere].titre) premiere++;
+  mini.prechargerGrille(liste, premiere < lignes.length ? lignes[premiere].debut : 0);
+}
+
+// Vignette de la grille. Échec de la demande (réseau du téléphone, OneDrive surchargé) : nouvel essai après 3, 6 puis
+// 9 s tant que la vignette est affichée ; avant le 2026-11-29 elle restait vide, comme une photo sans aperçu.
+function vignetteDe(c, id, essai = 0) {
+  mini.demander(id, (u) => {
+    if (u) c.style.backgroundImage = `url("${u}")`;
+    else if (u === "" || essai >= 3) c.classList.add("sans");
+    else setTimeout(() => { if (c.isConnected) vignetteDe(c, id, essai + 1); }, 3000 * (essai + 1));
+  });
 }
 
 function ligneElement(L) {
@@ -580,7 +594,7 @@ function ligneElement(L) {
     c.addEventListener("contextmenu", (ev) => { if (modeSelection || appuiLongFait) ev.preventDefault(); });
     const deja = mini.connue(p.id);
     if (deja) c.style.backgroundImage = `url("${deja}")`;
-    else if (deja === undefined) mini.demander(p.id, (u) => { if (u) c.style.backgroundImage = `url("${u}")`; else c.classList.add("sans"); });
+    else if (deja === undefined) vignetteDe(c, p.id);
     else c.classList.add("sans");
     e.append(c);
   }
@@ -1596,9 +1610,15 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   for (let k = 1; k <= nombreDevant(); k++) voisines.push(vliste[i + sensVu * k]);
   voisines.push(vliste[i - sensVu]);
   precharger(voisines.filter((x) => x && x.ty === "i" && x.id !== p.id).map((x) => x.id));
-  if (p.ty === "v") { video.lire(p, img); return; }   // lecteur intégré (la vignette reste en attendant)
-  const u = await mini.adresse(p.id, TAILLE_VISIONNEUSE).catch(() => "");   // échec : la vignette déjà affichée reste
+  if (p.ty === "v") { video.lire(p, img); if (video.lisible(p)) return; }   // lecteur intégré (la vignette reste en attendant) ; format illisible : grand aperçu
+  let u = await mini.adresse(p.id, TAILLE_VISIONNEUSE).catch(() => "");   // échec : la vignette déjà affichée reste
+  // échec (réseau du téléphone…) : un nouvel essai 2 s plus tard (2026-11-29), puis un message si rien n'est affiché
+  if (!u && courantId === p.id) {
+    await new Promise((ok) => setTimeout(ok, 2000));
+    if (courantId === p.id) u = await mini.adresse(p.id, TAILLE_VISIONNEUSE).catch(() => "");
+  }
   if (courantId === p.id && u) img.src = u;   // toujours la photo affichée (identifiant), jamais une préchargée voisine
+  else if (courantId === p.id && !img.getAttribute("src")) message("Cette photo n'a pas pu être chargée (réseau ?) : revenez-y dans un instant, ou touchez « Ouvrir dans OneDrive ».");
 }
 // Nom sous la photo (demande du 2026-11-29) : à la souris, le survoler encadre le visage de la personne ; au
 // téléphone, un premier appui l'encadre, un second (sur le nom déjà encadré) montre toutes ses photos, comme le clic

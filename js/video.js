@@ -15,9 +15,18 @@ export function installer(o) { ({ message, messageErreur, confirmer, synchronise
 const v = $("#vis-video");
 let courante = null, info = null, enCours = false;
 
+// Formats que les navigateurs ne lisent pas (anciennes caméras : 55 .avi, 13 .mts, 1 .wmv dans la base du 28/11) : on
+// ne tente même pas, l'aperçu reste et le message propose OneDrive, qui sait les convertir (2026-11-29).
+const ILLISIBLES = /\.(avi|mts|m2ts|wmv|mpg|mpeg|vob|flv)$/i;
+export const lisible = (p) => !ILLISIBLES.test(p.nom || "");
+
 export async function lire(p, img) {
   courante = p; info = null;
   const poster = mini.connue(p.id);
+  if (!lisible(p)) {
+    message("Ce format de vidéo ne se lit pas dans l'application : touchez « Lire dans OneDrive ».", null, null, 10000);
+    return;
+  }
   try {
     const it = await adresseFichier(p.id);
     if (courante !== p) return;
@@ -37,6 +46,11 @@ export async function lire(p, img) {
       v.hidden = true; img.hidden = false;
       message("Cette vidéo ne peut pas être lue ici (format non pris en charge par ce navigateur ?) : touchez « Lire dans OneDrive ».", null, null, 10000);
     };
+    // son sans image (vidéo d'iPhone en HEVC sur un téléphone qui ne la décode pas) : même message (2026-11-29)
+    v.onloadedmetadata = () => {
+      if (courante === p && v.videoWidth === 0 && v.videoHeight === 0)
+        message("L'image de cette vidéo ne peut pas être affichée sur cet appareil : touchez « Lire dans OneDrive ».", null, null, 10000);
+    };
     v.src = it["@microsoft.graph.downloadUrl"];
     v.hidden = false;
     img.hidden = true;
@@ -47,6 +61,7 @@ export async function lire(p, img) {
 export function arreter() {
   courante = null;
   v.onerror = null;
+  v.onloadedmetadata = null;
   if (!v.hidden || v.getAttribute("src")) { v.pause(); v.removeAttribute("src"); v.load(); }
   v.hidden = true;
 }

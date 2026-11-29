@@ -13,6 +13,7 @@ const PARALLELE = 3;
 export function definirTaille(pxCss) {
   const besoin = pxCss * Math.min(3, window.devicePixelRatio || 1);
   const n = [160, 240, 300, 400, 600].find((c) => c >= besoin) || 600;
+  if (tailleGrille !== `c${n}x${n}_crop`) fondVus?.clear();   // préchargement à refaire à la nouvelle taille
   tailleGrille = `c${n}x${n}_crop`;
 }
 
@@ -76,3 +77,84 @@ export async function adresse(id, taille = "c1600x1600") {
 
 // Les adresses OneDrive expirent : on les oublie au bout d'une heure.
 setInterval(() => { urls.clear(); grandes.clear(); }, 60 * 60 * 1000);
+
+// ------------------------------------------------------------------ préchargement des vignettes de la grille
+// Demande du 2026-11-29 (au téléphone « je n'arrive pas à voir certaines photos ») : précharger les vignettes
+// en commençant par le haut (les plus récentes), puis de plus en plus vieilles. Quand rien d'autre n'est demandé :
+//  1. quelques écrans sous l'endroit où l'on regarde (FENETRE vignettes), pour que le défilement trouve tout prêt ;
+//  2. en Wi-Fi seulement, depuis le haut de la grille vers le bas, jusqu'à MAX_FOND vignettes par séance.
+// En données mobiles : seulement l'étape 1. Rien quand l'appli est en arrière-plan. Les images téléchargées restent
+// dans le cache du navigateur (OneDrive les déclare valables 30 jours) ; leur adresse est gardée ici une heure (au-delà,
+// OneDrive donne une nouvelle adresse et l'image est retéléchargée). Aucune copie dans le stockage de l'appli : les
+// serveurs d'images de OneDrive ne le permettent pas (pas d'accès « CORS », vérifié le 2026-11-29).
+const FENETRE = 150, MAX_FOND = 4000, IMAGES_A_LA_FOIS = 4;
+let fondIds = [], fondDebut = 0, fondPos = 0, fondEnCours = false, fondPause = null, fondFaits = 0;
+const fondVus = new Set();   // vignettes déjà préchargées pendant cette séance (jamais deux fois)
+const mobile = () => navigator.connection?.type === "cellular" || !!navigator.connection?.saveData;
+
+// photos : toute la grille, de haut en bas (objets avec .id) ; debut : indice de la première vignette visible.
+// Appelée à chaque défilement : le préchargement reprend 0,3 s après le dernier mouvement.
+export function prechargerGrille(photos, debut = 0) {
+  fondIds = photos; fondDebut = Math.max(0, debut); fondPos = 0;
+  clearTimeout(fondPause);
+  if (!fondEnCours) fondPause = setTimeout(etapeFond, 300);
+}
+export const etatGrille = () => ({ prechargees: fondFaits, total: fondIds.length });
+
+// Ordre : la fenêtre sous l'endroit regardé, puis (Wi-Fi) tout depuis le haut.
+export function suivantes(n) {
+  const cles = [];
+  const nFen = Math.max(0, Math.min(fondIds.length, fondDebut + FENETRE) - fondDebut);
+  const total = nFen + (mobile() ? 0 : fondIds.length);
+  while (cles.length < n && fondPos < total) {
+    const dansFenetre = fondPos < nFen;
+    if (!dansFenetre && fondFaits >= MAX_FOND) break;   // plafond de la séance (la fenêtre n'y est pas soumise)
+    const id = fondIds[dansFenetre ? fondDebut + fondPos : fondPos - nFen]?.id;
+    fondPos++;
+    if (id === undefined || fondVus.has(id)) continue;
+    const c = cleDe(id);
+    fondVus.add(id);   // retirée si la demande échoue (retentée plus tard)
+    if (urls.get(c) || attente.has(c)) continue;
+    cles.push(c);
+  }
+  return cles;
+}
+
+function chargerImage(u) {
+  return new Promise((ok) => {
+    const img = new Image();
+    img.referrerPolicy = "no-referrer";
+    const fin = () => { clearTimeout(t); img.onload = img.onerror = null; ok(); };
+    const t = setTimeout(fin, 20000);
+    img.onload = img.onerror = fin;
+    img.src = u;
+  });
+}
+
+async function etapeFond() {
+  clearTimeout(fondPause);
+  if (fondEnCours) return;
+  // les vignettes visibles d'abord ; rien en arrière-plan ; on attend que la grille soit calme
+  if (file.length || actifs || document.visibilityState !== "visible") { fondPause = setTimeout(etapeFond, 1000); return; }
+  const cles = suivantes(20);
+  if (!cles.length) return;
+  fondEnCours = true;
+  let pause = 50;
+  try {
+    const reps = await lot(cles.map((c) => { const [t, id] = c.split("|"); return `/me/drive/items/${id}/thumbnails?select=${t}`; }));
+    const adresses = [];
+    reps.forEach((r, k) => {
+      const t = cles[k].split("|")[0], id = cles[k].slice(t.length + 1);
+      const u = r ? r.value?.[0]?.[t]?.url || "" : null;
+      if (u === null) { fondVus.delete(id); return; }   // échec : retentée plus tard
+      if (!urls.has(cles[k])) urls.set(cles[k], u);
+      if (u) adresses.push(urls.get(cles[k]));
+    });
+    for (let i = 0; i < adresses.length; i += IMAGES_A_LA_FOIS) await Promise.all(adresses.slice(i, i + IMAGES_A_LA_FOIS).map(chargerImage));
+    fondFaits += adresses.length;
+    if (reps.every((r) => r === null)) pause = 30000;   // hors ligne ou OneDrive surchargé : on attend
+  } catch { pause = 30000; }
+  finally { fondEnCours = false; }
+  fondPause = setTimeout(etapeFond, pause);
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && fondIds.length && !fondEnCours) etapeFond(); });
