@@ -19,6 +19,8 @@ const CLE_FILE = "pf.musiqueFile", CLE_GARDES = "pf.musiqueGardes", CLE_LIMITE =
 const LIMITE_DEFAUT = 2e9;
 const cleLocale = (id) => `https://musique.invalid/${encodeURIComponent(id)}`;   // clé de cache, jamais appelée
 const MIME = { mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", ogg: "audio/ogg", opus: "audio/ogg", wav: "audio/wav", flac: "audio/flac" };
+// WMA : indexé par le PC pour être signalé, mais ni Chrome ni Android ne le lisent (jamais lu, jamais copié hors ligne)
+export const lisible = (m) => !!m && Object.hasOwn(MIME, m.ext);
 const lireLS = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const ecrireLS = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* rien */ } };
 const duree = (s) => (s ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}` : "");
@@ -46,7 +48,9 @@ export const collections = () => {
   for (const m of morceaux) c.set(m.collection, (c.get(m.collection) || 0) + 1);
   return [...c].sort((a, b) => b[1] - a[1]);
 };
-const ordreAlbum = (a, b) => (a.album === b.album ? (a.piste - b.piste) || a.titre.localeCompare(b.titre, "fr") : a.album.localeCompare(b.album, "fr"));
+// albums par nom, « sans album » en dernier ; dans un album : piste, puis artiste, puis titre
+const ordreAlbum = (a, b) => (a.album === b.album ? (a.piste - b.piste) || (a.artiste || "").localeCompare(b.artiste || "", "fr") || a.titre.localeCompare(b.titre, "fr")
+  : !a.album ? 1 : !b.album ? -1 : a.album.localeCompare(b.album, "fr"));
 const deCollection = (c) => morceaux.filter((m) => m.collection === c).sort(ordreAlbum);
 
 // Fichiers du dossier Musique de OneDrive absents de l'index (ajoutés depuis) : titre d'après le nom du fichier.
@@ -195,6 +199,7 @@ function idsGardes() {
     if (g.type === "collection") deCollection(g.cle).forEach((m) => s.add(m.id));
     else (listes.get(g.cle)?.morceaux || []).forEach((id) => s.add(id));
   }
+  for (const id of s) if (!lisible(parId.get(id))) s.delete(id);
   return s;
 }
 let place = { octets: 0, nombre: 0 }, synchro = null, synchroTexte = "";
@@ -268,11 +273,12 @@ function melanger(ids, premier) {
   return premier ? [premier, ...reste] : reste;
 }
 export function lire(ids, depart = 0, { aleatoire = file.aleatoire } = {}) {
-  ids = ids.filter((id) => parId.has(id));
-  if (!ids.length) return;
-  const premier = ids[Math.min(depart, ids.length - 1)];
+  const voulu = depart >= 0 ? ids[Math.min(depart, ids.length - 1)] : null;
+  ids = ids.filter((id) => lisible(parId.get(id)));   // les WMA sont sautés ; le morceau touché reste le premier lu
+  if (!ids.length) { message("Ce morceau est au format WMA, que le téléphone et le navigateur ne lisent pas."); return; }
+  const k = Math.max(0, ids.indexOf(voulu)), premier = ids[k];
   // deux tableaux distincts (audit L : « lire ensuite » ajoutait sinon le morceau deux fois à la base)
-  file = { ...file, base: ids, aleatoire, ids: aleatoire ? melanger(ids, depart >= 0 ? premier : null) : ids.slice(), pos: aleatoire ? 0 : Math.min(depart, ids.length - 1) };
+  file = { ...file, base: ids, aleatoire, ids: aleatoire ? melanger(ids, voulu ? premier : null) : ids.slice(), pos: aleatoire ? 0 : k };
   echecsSuite = 0;
   jouer();
 }
@@ -451,6 +457,12 @@ function panneauLecteur() {
 }
 
 function ligneMorceau(m, liste, i, options = {}) {
+  if (!lisible(m)) {
+    return el("div", { class: "morceau non-lisible" },
+      el("div", { class: "morceau-lire" }, el("span", { class: "morceau-titre" }, m.titre),
+        el("small", {}, [m.artiste, options.album === false ? "" : m.album, `format ${m.ext.toUpperCase()} : non lu par le téléphone ni le navigateur`].filter(Boolean).join(" · "))),
+      ...(options.outils || []));
+  }
   const enCours = courant()?.id === m.id;
   return el("div", { class: "morceau" + (enCours ? " en-cours" : "") },
     el("button", { class: "morceau-lire", onclick: () => lire(liste.map((x) => x.id), i) },

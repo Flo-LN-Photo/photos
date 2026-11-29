@@ -3,10 +3,11 @@
 //    les dossiers et leur description, les documents, et pour ceux que le PC a lus (texte ou reconnaissance de
 //    caractères) leurs MOTS seulement, sans les nombres (sauf les années). Copie sur l'appareil (IndexedDB), relue
 //    quand l'index change dans OneDrive.
-//  - Lire : PDF dans l'application quand le navigateur sait les afficher (PC). Sinon (Android, sans pdf.js pour le
-//    moment) : première page en aperçu (miniature OneDrive), « Ouvrir dans OneDrive » (lecteur de Microsoft) ou le PDF
-//    complet ouvert par une autre application du téléphone. Word, Excel, PowerPoint… : convertis en PDF par OneDrive
-//    à la volée, rien n'est installé. Images et textes : affichés directement.
+//  - Lire : PDF dans l'application, par le lecteur du navigateur quand il en a un (PC), sinon (Android) par PDF.js
+//    (lib/pdfjs, ajouté le 2026-11-29 sur accord), page par page avec zoom. Repli si PDF.js manque
+//    (jamais chargé et pas de réseau) : première page en aperçu, « Ouvrir dans OneDrive » ou le PDF complet par une
+//    autre application du téléphone. Word, Excel, PowerPoint… : convertis en PDF par OneDrive à la volée, rien n'est
+//    installé. Images et textes : affichés directement.
 //  - Épingler : en tête de l'onglet et gardé sur CET appareil (Cache Storage « pf-papiers-v1 ») pour la lecture hors
 //    ligne ; effacé à la déconnexion.
 //  - Envoyer : feuille de partage du téléphone (le fichier d'origine), sinon téléchargement.
@@ -122,8 +123,8 @@ const estEpingle = (id) => epingles().some((e) => e.id === id);
 // ce qu'il faut garder pour lire le document hors ligne (et l'envoyer : le fichier d'origine)
 function sortesUtiles(x) {
   const t = typeDe(x.ext);
-  if (t === "office") return pdfAffichable() ? ["fichier", "pdf"] : ["fichier", "pdf", "vignette"];
-  if (t === "pdf") return pdfAffichable() ? ["fichier"] : ["fichier", "vignette"];
+  if (t === "office") return ["fichier", "pdf"];   // sans lecteur PDF (Android), PDF.js est gardé à l'épinglage
+  if (t === "pdf") return ["fichier"];
   if (t === "vignette") return ["fichier", "vignette"];
   return ["fichier"];
 }
@@ -157,6 +158,9 @@ async function epingler(x) {
   message(`Copie de « ${x.nom} » sur cet appareil…`);
   try {
     const c = await caches.open(CACHE);
+    if (!pdfAffichable() && /^(pdf|office)$/.test(typeDe(x.ext))) {   // l'afficheur de PDF, pour lire hors ligne
+      try { await chargerPdfjs(); } catch (e) { console.warn("PDF.js non gardé", e); }
+    }
     let octets = 0;
     for (const s of sortesUtiles(x)) {
       let b;
@@ -282,7 +286,7 @@ function ouvrirDocument(x) {
   afficher();
   $("#vue-papiers").scrollTop = 0;
 }
-function fermerDocument() { numero++; liberer(); ouvert = null; btnEpingle = null; afficher(); }
+function fermerDocument() { numero++; liberer(); fermerPdf(); ouvert = null; btnEpingle = null; afficher(); }
 
 function afficherDocument(zone) {
   const x = ouvert, t = typeDe(x.ext), n = ++numero;
@@ -308,6 +312,98 @@ function afficherDocument(zone) {
   noter("papiers", `Document ouvert : ${x.nom}`);
 }
 
+// ------------------------------------------------------------------ PDF.js (appareils sans lecteur PDF : Android)
+// Chargé à la première ouverture d'un PDF (ou à l'épinglage), puis gardé pour le hors ligne par le service worker
+// (cache « pf-ressources-v1 »). Pages dessinées à la demande, quand elles approchent de l'écran, et effacées quand
+// elles s'en éloignent (un long document ne remplit pas la mémoire du téléphone).
+const PDFJS = new URL("../lib/pdfjs/pdf.min.mjs", import.meta.url).href;
+const PDFJS_TRAVAIL = new URL("../lib/pdfjs/pdf.worker.min.mjs", import.meta.url).href;
+let pdfjs = null, pdfOuvert = null;
+async function chargerPdfjs() {
+  if (!pdfjs) {
+    try {
+      const m = await import(PDFJS);
+      const r = await fetch(PDFJS_TRAVAIL);   // le fichier de travail passe aussi par le cache (hors ligne ensuite)
+      if (!r.ok) throw new Error(`pdf.worker : ${r.status}`);
+      m.GlobalWorkerOptions.workerSrc = PDFJS_TRAVAIL;
+      pdfjs = m;
+    } catch (e) { throw Object.assign(e instanceof Error ? e : new Error(String(e)), { lecteur: true }); }
+  }
+  return pdfjs;
+}
+function fermerPdf() { const d = pdfOuvert; pdfOuvert = null; d?.observateur?.disconnect(); d?.doc?.destroy().catch(() => {}); }
+
+const ZOOMS = [1, 1.5, 2, 3];
+async function lecteurPdf(b, ici, encore) {
+  const lib = await chargerPdfjs();
+  if (!encore()) return;
+  fermerPdf();
+  const doc = await lib.getDocument({ data: new Uint8Array(await b.arrayBuffer()), isEvalSupported: false, useSystemFonts: true }).promise;
+  if (!encore()) { doc.destroy().catch(() => {}); return; }
+  const etat = { doc, observateur: null };
+  pdfOuvert = etat;
+  const p1 = (await doc.getPage(1)).getViewport({ scale: 1 });
+  let zoom = 0;
+  const pages = el("div", { class: "papier-pages" });
+  const cadres = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const c = el("div", { class: "papier-page", "data-page": String(i), "aria-label": `Page ${i} sur ${doc.numPages}` });
+    c.style.aspectRatio = `${p1.width} / ${p1.height}`;   // corrigé au dessin si la page a un autre format
+    cadres.push(c);
+  }
+  pages.append(...cadres);
+  const dessinees = new Map();   // numéro de page → tâche de dessin
+  async function dessiner(c) {
+    const i = Number(c.dataset.page);
+    if (dessinees.has(i) || pdfOuvert !== etat) return;
+    const tache = { annulee: false, rendu: null };
+    dessinees.set(i, tache);
+    try {
+      const page = await doc.getPage(i);
+      const v1 = page.getViewport({ scale: 1 });
+      c.style.aspectRatio = `${v1.width} / ${v1.height}`;
+      const largeur = c.clientWidth || pages.clientWidth || 360;
+      // netteté de l'écran, mais au plus 5 millions de points par page (mémoire du téléphone)
+      const echelle = Math.min((largeur * Math.min(2, devicePixelRatio || 1)) / v1.width, Math.sqrt(5e6 / (v1.width * v1.height)));
+      const v = page.getViewport({ scale: echelle });
+      const toile = el("canvas", { width: String(Math.floor(v.width)), height: String(Math.floor(v.height)) });
+      if (tache.annulee) return;
+      tache.rendu = page.render({ canvasContext: toile.getContext("2d"), viewport: v });
+      await tache.rendu.promise;
+      if (!tache.annulee && pdfOuvert === etat) c.replaceChildren(toile);
+    } catch (e) {
+      if (e?.name !== "RenderingCancelledException" && pdfOuvert === etat) c.replaceChildren(el("p", { class: "petit marge" }, `Page ${i} illisible.`));
+    }
+  }
+  function effacer(c) {
+    const i = Number(c.dataset.page), tache = dessinees.get(i);
+    if (!tache) return;
+    tache.annulee = true;
+    tache.rendu?.cancel();
+    dessinees.delete(i);
+    const t = c.querySelector("canvas");
+    if (t) { t.width = t.height = 0; c.replaceChildren(); }   // libère la mémoire de l'image
+  }
+  etat.observateur = new IntersectionObserver((entrees) => {
+    for (const e of entrees) (e.isIntersecting ? dessiner : effacer)(e.target);
+  }, { root: $("#vue-papiers"), rootMargin: "1200px 0px" });   // la vue est la zone qui défile
+  const zoomer = (d) => {
+    zoom = Math.max(0, Math.min(ZOOMS.length - 1, zoom + d));
+    pages.style.setProperty("--zoom", String(ZOOMS[zoom]));
+    lblZoom.textContent = `${Math.round(ZOOMS[zoom] * 100)} %`;
+    for (const c of cadres) effacer(c);
+    etat.observateur.disconnect();
+    for (const c of cadres) etat.observateur.observe(c);   // redessine ce qui est à l'écran, à la nouvelle taille
+  };
+  const lblZoom = el("span", { class: "petit", "aria-live": "polite" }, "100 %");
+  const barre = el("div", { class: "papier-pdf-barre marge" },
+    el("span", { class: "petit" }, doc.numPages > 1 ? `${doc.numPages} pages` : "1 page"),
+    el("button", { class: "icone", "aria-label": "Réduire", onclick: () => zoomer(-1) }, "−"), lblZoom,
+    el("button", { class: "icone", "aria-label": "Agrandir", onclick: () => zoomer(1) }, "+"));
+  ici.replaceChildren(barre, el("div", { class: "papier-pages-cadre" }, pages));
+  for (const c of cadres) etat.observateur.observe(c);
+}
+
 async function montrerContenu(x, t, ici, n) {
   const encore = () => n === numero;
   if (t === "image" || t === "vignette") {
@@ -323,16 +419,27 @@ async function montrerContenu(x, t, ici, n) {
       if (encore()) ici.replaceChildren(el("iframe", { class: "papier-pdf", src: objet(b) + "#view=FitH", title: x.nom }));
       return;
     }
-    // Android : pas de lecteur PDF dans la page ; première page en aperçu, document complet par une autre application
+    // Android : pas de lecteur PDF dans le navigateur → PDF.js (lib/pdfjs, accord du 2026-11-29), page par page
+    if (t === "office") ici.replaceChildren(el("p", { class: "petit marge" }, "Conversion en PDF par OneDrive…"));
+    const b = await contenu(x, sorte);
+    if (!encore()) return;
+    let raison;
+    try { await lecteurPdf(b, ici, encore); return; }
+    catch (e) {
+      if (!encore()) return;
+      raison = e?.name === "PasswordException" ? "Ce PDF est protégé par un mot de passe."
+        : e?.lecteur ? "L'afficheur de PDF n'est pas encore gardé sur cet appareil (il se charge à la première ouverture avec du réseau)."
+        : "L'application n'arrive pas à afficher ce PDF.";
+      console.warn("PDF.js : aperçu de la première page à la place", e);
+    }
+    // repli : aperçu de la première page, document complet par OneDrive ou une autre application du téléphone
     const complet = el("button", { class: "principal", onclick: async () => {
       complet.disabled = true;
-      try {
-        const b = await contenu(x, sorte);
-        await partagerFichier(b, t === "office" ? x.nom.replace(/\.[^.]+$/, "") + ".pdf" : x.nom);
-      } catch (e) { message("Ouverture impossible : " + messageErreur(e)); }
+      try { await partagerFichier(b, t === "office" ? x.nom.replace(/\.[^.]+$/, "") + ".pdf" : x.nom); }
+      catch (e) { message("Ouverture impossible : " + messageErreur(e)); }
       complet.disabled = false;
     } }, "Ouvrir le PDF complet");
-    ici.replaceChildren(el("p", { class: "petit marge" }, "Sur ce téléphone, l'application montre la première page. Pour tout le document : « Ouvrir dans OneDrive », "
+    ici.replaceChildren(el("p", { class: "petit marge" }, raison + " Pour tout le document : « Ouvrir dans OneDrive », "
       + "ou « Ouvrir le PDF complet » (avec l'application de lecture PDF du téléphone)."), el("div", { class: "marge" }, complet));
     try {
       const v = await contenu(x, "vignette");
@@ -379,4 +486,4 @@ export function fermerHaut() {
   if (courant !== 0 && dossiers[courant]) { courant = Math.max(0, dossiers[courant].parent); afficherListe(); return "dossier"; }
   return false;
 }
-export function quitter() { numero++; liberer(); }
+export function quitter() { numero++; liberer(); fermerPdf(); }
