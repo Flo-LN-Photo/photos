@@ -1,0 +1,19 @@
+PDF.js 4.10.38 (Mozilla) — affichage des PDF page par page dans l'onglet « Papiers », sur les appareils dont le
+navigateur ne sait pas afficher un PDF dans une page (Android). Licence Apache-2.0 (voir LICENSE.txt).
+
+Origine : paquet officiel pdfjs-dist 4.10.38 du registre npm (https://www.npmjs.com/package/pdfjs-dist), fichiers
+build/pdf.min.mjs, build/pdf.worker.min.mjs et LICENSE.
+Téléchargé le 2026-11-29 après accord (« pdf.js : oui », plan du 2026-11-29), depuis deux miroirs
+indépendants du registre npm, qui ont donné des fichiers identiques octet pour octet :
+  https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/…
+  https://unpkg.com/pdfjs-dist@4.10.38/build/…
+Taille : 352 645 + 1 375 838 octets (1,7 Mo). Gardés sans modification. Pas de WebAssembly, pas de polices ni de
+cartes de caractères téléchargées : les polices non incluses dans un PDF sont remplacées par celles de l'appareil.
+Réglage de sécurité : isEvalSupported = false (aucun code généré à la volée).
+Chargés seulement à l'ouverture d'un PDF sur un appareil qui en a besoin, puis gardés pour le hors ligne
+(cache « pf-ressources-v1 »).
+
+Empreintes SHA-256, contrôlées par scripts\publier.py avant chaque publication :
+  pdf.min.mjs  27FC2A057A00F92A4334AD06E17DBD7259912954E9FB7F76400BCCA5FD190A9C
+  pdf.worker.min.mjs  1BAA1844C89C80A5B2797C916E75AB29254BE46D8E9CB53CB6364D7AAD84BE36
+  LICENSE.txt  0D542E0C8804E39AA7F37EB00DA5A762149DC682D7829451287E11B938E94594
