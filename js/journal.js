@@ -4,6 +4,7 @@
 // seul à nommer les photos du catalogue (jusqu'à l'étape 7, où ces décisions seront reprises : voir CONCEPTION.md).
 import { graph, ecrireFichierAppli, lireJsonAppli } from "./graph.js";
 import { etat } from "./donnees.js";
+import * as N from "./noms.js";
 
 const APPAREIL = (() => {
   try {
@@ -193,6 +194,10 @@ export const decisionDe = (cle) => { const d = fusion.decisions[cle]; return d &
 // Une photo entrée depuis dans le catalogue (nouvel export après un passage de TriPhotos) garde les visages du
 // catalogue : son entrée de journal est ignorée.
 export function appliquer() {
+  appliquerJournaux();
+  N.appliquer();   // renommages et réunions de noms (noms.js), toujours en dernier
+}
+function appliquerJournaux() {
   for (const [id, a] of Object.entries(fusion.photos)) {
     const p = etat.parId.get(id);
     if (!p || p.cat) continue;

@@ -24,6 +24,8 @@ import { precharger, nombreDevant, TAILLE_VISIONNEUSE } from "./prechargement.js
 import { idsDePlage } from "./plage.js";
 import * as papiers from "./papiers.js";
 import * as musique from "./musique.js";
+import * as N from "./noms.js";
+import * as fiche from "./ecran-personne.js";
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...enfants) => {
@@ -113,10 +115,12 @@ async function demarrer() {
   try {
     // chaque ouverture repart des filtres par défaut (photos « à part » masquées) ; seule la taille des vignettes est retenue
     criteres = criteresVides();
+    var nomsPrets = N.charger().then(() => true, (e) => { console.warn("noms.json", e); return false; });   // renommages, en même temps
     await charger(msgChargement);
   } catch (e) { probleme(e); return; }
   montrer("#appli");
   rafraichir();
+  nomsPrets.then((ok) => { if (ok && N.appliquer()) { comptes = null; donneesChangees(); rafraichirFond(); } });
   // journal d'activité : ouverture, et nouvelle version du code si elle a changé depuis la dernière ouverture
   let versionVue = null;
   try { versionVue = localStorage.getItem("pf.versionVue"); localStorage.setItem("pf.versionVue", VERSION_APPLI); } catch { /* rien */ }
@@ -352,7 +356,7 @@ papiers.installer({ message, messageErreur, estOuvert: () => ongletEst("papiers"
 musique.installer({ message, messageErreur, estOuvert: () => ongletEst("musique"), ouvrirOnglet: (o) => ouvrirOnglet(o) });
 video.installer({ message, messageErreur, confirmer, synchroniser: () => synchroniserDiscret(), sessionPrete: sessionAvantAction });
 nommer.installer({ message, confirmer, nomsFrequents: () => (comptes ||= comptesPersonnes(criteres.auto)).slice(0, 8).map(([n]) => n),
-  apres: () => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond(); if (courantId) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); } completerAjouts().catch((e) => console.warn("apprentissage", e)); } });
+  apres: () => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond(); if (courantId) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); } if (fiche.ouverte()) { comptes = null; fiche.rafraichir(); } completerAjouts().catch((e) => console.warn("apprentissage", e)); } });
 $("#reglage-analyse").addEventListener("change", (e) => {
   try { localStorage.setItem("pf.analyse", e.target.value); } catch { /* rien */ }
   noter("reglage", `Analyse des nouvelles photos sur cet appareil : « ${e.target.value} »`);
@@ -1327,14 +1331,19 @@ function basculerOnglet(o) {
 const observateurAvatars = new IntersectionObserver((entrees) => {
   for (const e of entrees) if (e.isIntersecting) { observateurAvatars.unobserve(e.target); avatar(e.target.dataset.nom, e.target); }
 }, { rootMargin: "200px" });
+fiche.installer({ message, confirmer,
+  apres: () => { J.appliquer(); comptes = null; faceRef.clear(); donneesChangees(); majConfirmer(); rafraichirFond(); },
+  voirPhotos: (n) => { criteres.noms = [n]; rafraichir(); versPhotos(); },
+  retourListe: () => vuePersonnes() });
 function vuePersonnes() {
+  if (fiche.ouverte()) { fiche.rafraichir(); return; }
   comptes ||= comptesPersonnes(criteres.auto);
   const zone = $("#vue-personnes");
-  zone.replaceChildren(el("p", { class: "petit marge" }, `${comptes.length} personnes nommées. Touchez un nom pour voir ses photos.`),
+  zone.replaceChildren(el("p", { class: "petit marge" }, `${comptes.length} personnes nommées. Touchez un nom pour voir ses visages, corriger les erreurs, le renommer, ou voir ses photos.`),
     el("div", { class: "personnes" }, ...comptes.map(([n, k]) => {
       const a = el("canvas", { class: "avatar", width: 96, height: 96, "data-nom": n });
       observateurAvatars.observe(a);
-      return el("button", { class: "personne", onclick: () => { criteres.noms = [n]; rafraichir(); versPhotos(); } },
+      return el("button", { class: "personne", onclick: () => fiche.ouvrir(n) },
         a, el("span", {}, n), el("small", {}, nf.format(k) + " photos"));
     })));
 }

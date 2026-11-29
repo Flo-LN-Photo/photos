@@ -11,6 +11,7 @@ import { miniature640 } from "./reduction.js";
 import * as mini from "./miniatures.js";
 import { depuisFloat16 } from "./visages.js";
 import * as J from "./journal.js";
+import * as N from "./noms.js";
 
 let ort = null, yunet = null, arcface = null, refs = null, seuils = null;
 
@@ -139,10 +140,10 @@ async function exemplesAppris() {
     try { emp = await J.empreintes(); } catch (e) { console.warn("empreintes des photos récentes", e); }
     for (const x of recents) {
       const l = emp.get(x.photo), b = x.e || (l && l.length === x.n ? l[x.k] : null);   // même nombre de visages : même analyse
-      if (b) out.push({ nom: x.nom, e: deBase64(b), dt: etat.parId.get(x.photo)?.dt });
+      if (b) out.push({ nom: N.canon(x.nom), e: deBase64(b), dt: etat.parId.get(x.photo)?.dt });
     }
   }
-  for (const a of ajouts) if (a.e) out.push({ nom: a.nom, e: deBase64(a.e), dt: etat.parId.get(a.photo)?.dt });
+  for (const a of ajouts) if (a.e) out.push({ nom: N.canon(a.nom), e: deBase64(a.e), dt: etat.parId.get(a.photo)?.dt });
   return out;
 }
 // Les références sont refaites quand des noms ont changé depuis (nommés, corrigés, ajoutés) : au plus une fois par
@@ -277,10 +278,16 @@ export function classer(e, anneePhoto) {
   return noms.map((nom, k) => [nom, scores[k]]).sort((a, b) => b[1] - a[1]);
 }
 
+// Seuil d'une personne ; un nom renommé ou réuni (noms.js) garde le plus prudent des seuils de ses anciens noms.
+function seuilDe(nom) {
+  if (nom in seuils.personnes) return seuils.personnes[nom] ?? Infinity;
+  const anciens = N.actifs().filter(([a]) => N.canon(a) === nom && a in seuils.personnes).map(([a]) => seuils.personnes[a] ?? Infinity);
+  return anciens.length ? Math.max(...anciens) : seuils.commun;
+}
 function decider(classement, tailleVisage) {
   const [meilleur, score] = classement[0] || [null, -1];
   const special = new Set(seuils.speciaux).has(meilleur);
-  const seuil = meilleur in seuils.personnes ? (seuils.personnes[meilleur] ?? Infinity) : seuils.commun;
+  const seuil = seuilDe(meilleur);
   let niveau = "inconnu";
   if (score >= seuil && !special) niveau = "sur";
   else if (score >= seuils.plancher && !special && tailleVisage >= seuils.taille_min) niveau = "confirmer";
