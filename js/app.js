@@ -1193,6 +1193,7 @@ function ouvrirFiltres() {
   );
   if ($("#filtres").hidden) history.pushState("panneau", "");
   $("#filtres").hidden = false;
+  $("#voile-filtres").hidden = false;
   $("#compte-filtres").textContent = `${nf.format(liste.length)} ${liste.length > 1 ? "photos" : "photo"}`;
 }
 function lireFiltres() {
@@ -1211,6 +1212,10 @@ function lireFiltres() {
 $("#contenu-filtres").addEventListener("change", () => { lireFiltres(); rafraichirBientot(); });
 $("#btn-filtres").addEventListener("click", ouvrirFiltres);
 $("#btn-fermer-filtres").addEventListener("click", retour);
+// Toucher en dehors du panneau des filtres (sur PC, où il n'occupe qu'une partie de l'écran) le ferme, comme le menu ⋮
+// (demande du 2026-11-29) ; rien n'est déclenché dessous.
+$("#voile-filtres").addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); if (!$("#filtres").hidden) retour(); else $("#voile-filtres").hidden = true; });
+$("#voile-filtres").addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); });
 // « Fermer » le panneau : retour arrière (le panneau occupe une entrée d'historique), puis passage à Photos
 $("#btn-appliquer").addEventListener("click", () => {
   if (history.state === "panneau") { window.addEventListener("popstate", () => setTimeout(() => versPhotos(), 0), { once: true }); history.back(); }
@@ -1562,7 +1567,7 @@ function fermerHaut() {
   if (envoi.ouvert()) envoi.fermerEnvoi();
   else if (envoi.lotOuvert()) envoi.fermerEnvoiLot();
   else if (!$("#visionneuse").hidden) fermer();
-  else if (!$("#filtres").hidden) $("#filtres").hidden = true;
+  else if (!$("#filtres").hidden) { $("#filtres").hidden = true; $("#voile-filtres").hidden = true; }
   else if (!$("#menu").hidden) fermerMenu();
   else if (idees.ouvert()) idees.fermer();
   else if (nommerOuvert()) nommer.fermer();
@@ -1606,6 +1611,20 @@ $("#btn-cadres").addEventListener("click", () => {
   const n = $("#vis-visages").querySelectorAll(".cadre.incertain").length;
   message(cadres ? (n ? `${pluriel(n, "visage à nommer ou à confirmer", "visages à nommer ou à confirmer")} : touchez un cadre pour le nommer. « ＋ » pour encadrer un visage oublié.`
     : "Aucun visage à nommer sur cette photo. « ＋ » pour encadrer un visage oublié.") : "Cadres des visages à nommer masqués.", null, null, 3500);
+});
+// Option « toujours afficher les cadres avec les noms » (demande du 2026-11-29, désactivée au départ, gardée sur
+// l'appareil) : tous les visages qui ont un nom (donné ou proposé) restent encadrés pendant le défilement.
+function majNomsToujours(oui, avecMessage = false) {
+  $("#vis-visages").classList.toggle("tous", oui);
+  $("#btn-noms-vis").classList.toggle("actif", oui);
+  $("#btn-noms-vis").setAttribute("aria-pressed", String(oui));
+  if (avecMessage) message(oui ? "Noms toujours affichés sur les visages." : "Noms affichés seulement au survol (ou à l'appui) du nom.", null, null, 2500);
+}
+majNomsToujours((() => { try { return localStorage.getItem("pf.nomsToujours") === "1"; } catch { return false; } })());
+$("#btn-noms-vis").addEventListener("click", () => {
+  const oui = !$("#vis-visages").classList.contains("tous");
+  try { localStorage.setItem("pf.nomsToujours", oui ? "1" : "0"); } catch { /* rien */ }
+  majNomsToujours(oui, true);
 });
 // Tracer un cadre : glisser sur la photo (souris ou doigt) ; on choisit ensuite le nom comme pour un autre visage.
 const CONSIGNE_TRACE = "Glissez sur la photo pour encadrer le visage.";
