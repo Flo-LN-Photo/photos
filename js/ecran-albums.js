@@ -13,6 +13,7 @@ import { graph, ecrireFichierAppli, lireJsonAppli, dossierRacine, envoyerPetit, 
 import { etat } from "./donnees.js";
 import * as mini from "./miniatures.js";
 import { $, el, nf, pluriel, quand, nomFichier } from "./outils.js";
+import { noter } from "./activite.js";
 
 const FICHIER = "albums.json";
 const CLE_ATTENTE = "pf.albumsAttente";
@@ -104,6 +105,12 @@ function operation(op) {
   }
   op.date = new Date().toISOString();
   op.n = nouvelId();
+  // journal d'activité : nom de l'album (avant l'opération, pour « supprimer ») et ce qui est fait
+  const nomAlbum = (op.type === "creer" ? op.nom : donnees.albums[op.id]?.nom) || "?";
+  const quoi = { creer: "créé", supprimer: "supprimé (la liste seulement)", ajouter: `${pluriel(op.photos?.length || 0, "photo ajoutée", "photos ajoutées")}`,
+    retirer: `${pluriel(op.photos?.length || 0, "photo retirée", "photos retirées")}`, ordre: "réordonné", renommer: `renommé en « ${op.nom} »`,
+    preparation: op.info ? `préparé dans « Albums/${op.info.nom} » (${op.info.n} copies, ${op.info.taille === "2048" ? "réduites" : "taille d'origine"}${op.info.echecs ? `, ${op.info.echecs} en échec` : ""})` : "copie préparée effacée" }[op.type];
+  noter("album", `Album « ${nomAlbum} » : ${quoi}`, ["ajouter", "retirer"].includes(op.type) ? { photos: op.photos } : {});
   appliquer(donnees, op);
   attente.push(op);
   garderAttente();
@@ -327,6 +334,7 @@ async function supprimerCopie(a) {
     texte: `Le dossier « Albums/${it.name} » (${pluriel(enfants.length, "copie", "copies")}) part dans la corbeille de OneDrive. Ce ne sont que des copies : les photos d'origine et l'album restent.` }))) return;
   try {
     await graph(`/me/drive/items/${it.id}`, { method: "DELETE" });
+    noter("album", `Copie préparée « Albums/${it.name} » mise à la corbeille de OneDrive (${pluriel(enfants.length, "copie", "copies")})`);
     operation({ type: "preparation", id: a.id, info: null });
     message("Copie mise à la corbeille de OneDrive.");
   } catch (e) { message("Suppression impossible : " + messageErreur(e) + "."); }
@@ -384,6 +392,7 @@ async function preparer(a, ph) {
     if (taille === "origine") setTimeout(() => verifierCopies(dossier.id, faits), 60000);
   } catch (e) {
     montrer("Préparation impossible : " + messageErreur(e) + ".");
+    noter("erreur", `Préparation de l'album « ${a.nom} » impossible : ${messageErreur(e)}`);
   } finally { prepaEnCours = false; verrou?.release?.().catch(() => {}); if (estOuvert()) afficher(); }
 }
 async function verifierCopies(dossierId, attendues) {

@@ -1,5 +1,6 @@
 // Écran « Envoyer » : aperçu, taille, rotation, recadrage (glisser le cadre ou ses coins), luminosité, retrait du GPS.
 import * as E from "./envoi.js";
+import { noter } from "./activite.js";
 
 const $ = (s) => document.querySelector(s);
 const ESSAI = location.pathname.endsWith("essai.html");   // crochets de vérification : banc d'essai seulement
@@ -302,6 +303,11 @@ export function installer({ retour, sessionAvantAction }) {
     try {
       const r = await E.partager(lot.fichiers);
       if (r === "telecharge") $("#envoi-lot-info").textContent = "Le partage n'est pas disponible ici : les photos ont été téléchargées.";
+      if (r !== "annule") {
+        const { taille, sansGps } = choixLot();
+        noter("envoi", `${lot.fichiers.length} fichier${lot.fichiers.length > 1 ? "s" : ""} ${r === "partage" ? "partagé(s)" : "téléchargé(s)"} (taille ${taille}, ${sansGps ? "sans GPS" : "avec informations d'origine"})`,
+          { photos: lot.photos.map((p) => p.id) });
+      }
     } catch (e) { $("#envoi-lot-info").textContent = "Envoi impossible : " + enClair(e) + "."; }
   });
   $("#btn-telecharger-lot").addEventListener("click", () => lot.fichiers.forEach((f) => E.telecharger(f)));
@@ -341,6 +347,7 @@ export function installer({ retour, sessionAvantAction }) {
     try {
       const r = await E.partager([fichier]);
       if (r === "telecharge") etatTexte("Le partage n'est pas disponible ici : la photo a été téléchargée.");
+      if (r !== "annule" && photo) noter("envoi", `« ${photo.nom} » ${r === "partage" ? "partagée" : "téléchargée"} (taille ${etatEnvoi.taille}, ${etatEnvoi.sansGps ? "sans GPS" : "avec informations"}${etatEnvoi.crop || etatEnvoi.rot || etatEnvoi.lum ? ", retouchée" : ""})`, { photos: [photo.id] });
     } catch (e) { etatTexte("Envoi impossible : " + enClair(e) + "."); }
   });
   $("#btn-telecharger").addEventListener("click", () => { if (fichier) E.telecharger(fichier); });

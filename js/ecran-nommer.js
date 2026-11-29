@@ -8,6 +8,7 @@ import * as J from "./journal.js";
 import * as mini from "./miniatures.js";
 import { etat } from "./donnees.js";
 import { $, el } from "./outils.js";
+import { noter } from "./activite.js";
 
 let message = () => {}, confirmer = async () => false, apres = () => {}, nomsFrequents = () => [];
 export function installer(o) { ({ message, confirmer, apres, nomsFrequents } = o); }
@@ -37,15 +38,20 @@ function vignette(p, b) {
 
 async function decider(v, nom, texte) {
   const cle = cleDe(v);
+  const photo = photoOuverte?.id || (v.nouveau ? String(v.id).split("#")[0] : null);
   J.decider(cle, nom);
+  noter("visage", `Visionneuse : ${texte} (avant : ${v.nom || (v.auto ? v.auto + " proposé" : "sans nom")} ; ${v.nouveau ? "photo récente" : "catalogue, visage " + v.id})`,
+    photo ? { photos: [photo] } : {});
   fermer();
   apres();
-  message(texte, "Annuler", () => { J.decider(cle, null); apres(); J.enregistrer().catch(() => {}); }, 15000);
+  message(texte, "Annuler", () => { J.decider(cle, null); noter("visage", `Visionneuse : correction annulée (${cle})`); apres(); J.enregistrer().catch(() => {}); }, 15000);
   try { await J.enregistrer(); }
   catch (e) { console.warn("journal", e); message("Nom gardé sur cet appareil : il partira dans OneDrive au prochain essai (connexion ?).", null, null, 8000); }
 }
 
+let photoOuverte = null;
 export function ouvrir(p, v) {
+  photoOuverte = p;
   const d = $("#nommer");
   const connus = nomsConnus();
   const actuel = v.nom && !etat.speciaux.has(v.nom) ? v.nom : null;

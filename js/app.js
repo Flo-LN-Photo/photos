@@ -19,6 +19,7 @@ import * as albums from "./ecran-albums.js";
 import * as video from "./video.js";
 import * as nommer from "./ecran-nommer.js";
 import * as zoom from "./zoom.js";
+import { noter, VERSION_APPLI, arreter as arreterActivite } from "./activite.js";
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...enfants) => {
@@ -60,6 +61,7 @@ function probleme(e) {
   $("#msg-probleme").textContent = msg;
   $("#detail-probleme").textContent = e.type === "donnees-absentes" ? "" : `Détail : ${e.message || e}`.slice(0, 300);
   montrer("#probleme");
+  noter("erreur", `${titre} : ${msg}`);
 }
 $("#btn-reessayer").addEventListener("click", () => location.reload());
 $("#btn-deconnexion-probleme").addEventListener("click", () => seDeconnecterTout());
@@ -111,6 +113,11 @@ async function demarrer() {
   } catch (e) { probleme(e); return; }
   montrer("#appli");
   rafraichir();
+  // journal d'activité : ouverture, et nouvelle version du code si elle a changé depuis la dernière ouverture
+  let versionVue = null;
+  try { versionVue = localStorage.getItem("pf.versionVue"); localStorage.setItem("pf.versionVue", VERSION_APPLI); } catch { /* rien */ }
+  if (versionVue && versionVue !== VERSION_APPLI) noter("version", `Nouvelle version du code : ${VERSION_APPLI} (avant : ${versionVue})`);
+  noter("ouverture", `Application ouverte : ${nf.format(etat.photos.length)} fichiers, données ${etat.version}, analyse « ${reglageAnalyse()} »`);
   synchroniserDiscret();
   albums.charger().catch((e) => console.warn("albums", e));   // paniers d'album (fichier partagé dans OneDrive)
   idees.reprendre();   // idée notée hors ligne lors d'une session précédente
@@ -213,6 +220,7 @@ async function analyseFond() {
     && (echecsParPhoto[p.id] || 0) < ECHECS_MAX);
   if (!aFaire.length) { etatAnalyse(bilanEchecs().replace(/^ ; /, "")); return; }
   analyseEnCours = true;
+  noter("analyse", `Analyse des visages lancée : ${pluriel(aFaire.length, "photo", "photos")} à analyser (réglage « ${reglageAnalyse()} »)`);
   let n = 0, coupuresSuite = 0, dernier = Date.now(), fin = "";
   const publier = async () => {   // journal dans OneDrive, puis affichage (différé si une photo est ouverte)
     await J.enregistrer().catch((e) => console.warn("journal", e));
@@ -254,6 +262,8 @@ async function analyseFond() {
     finally { analyseEnCours = false; }
   }
   etatAnalyse(fin ? fin + bilanEchecs() : `${pluriel(n, "nouvelle photo analysée", "nouvelles photos analysées")}${bilanEchecs()}.`);
+  noter(fin && /indisponible|interrompue/.test(fin) ? "erreur" : "analyse",
+    `Analyse des visages terminée : ${pluriel(n, "photo analysée", "photos analysées")}${fin ? " ; " + fin : ""}${bilanEchecs()}`);
 }
 ecranConfirmer.installer({
   apres: () => { J.appliquer(); donneesChangees(); majConfirmer(); },
@@ -284,6 +294,7 @@ nommer.installer({ message, confirmer, nomsFrequents: () => (comptes ||= comptes
   apres: () => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond(); if (courantId) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); } } });
 $("#reglage-analyse").addEventListener("change", (e) => {
   try { localStorage.setItem("pf.analyse", e.target.value); } catch { /* rien */ }
+  noter("reglage", `Analyse des nouvelles photos sur cet appareil : « ${e.target.value} »`);
   analyseFond();
 });
 // Retour au premier plan après un moment : nouvelles photos de OneDrive et décisions des autres appareils.
@@ -301,11 +312,12 @@ async function synchroniserDiscret(signaler = false) {
   $("#resume").classList.add("synchro");
   try {
     const n = await synchroniser();
-    if (n) { donneesChangees(); rafraichirFond(); analyseFond(); }   // nouvelles photos reçues : à analyser aussi
+    if (n) { donneesChangees(); rafraichirFond(); analyseFond(); noter("synchronisation", `${nf.format(n)} changement${n > 1 ? "s" : ""} reçu${n > 1 ? "s" : ""} de OneDrive`); }
     if (signaler) message(n ? `${nf.format(n)} changement${n > 1 ? "s" : ""} reçu${n > 1 ? "s" : ""} de OneDrive.` : "Tout est à jour.");
   } catch (e) {
     console.warn("synchronisation", e);
     if (signaler || navigator.onLine) message("Synchronisation impossible : " + messageErreur(e) + ". Nouvel essai à la prochaine ouverture.");
+    if (navigator.onLine) noter("erreur", "Synchronisation impossible : " + messageErreur(e));
   }
   $("#resume").classList.remove("synchro");
   majInfosMenu();
@@ -640,6 +652,8 @@ async function supprimer(ids) {
     donneesChangees();
     rafraichir(true);
     const rates = [...r.echecs, ...r.nonTentes];
+    noter("suppression", `${pluriel(r.ok.length, "photo mise", "photos mises")} à la corbeille de OneDrive`
+      + (rates.length ? ` ; ${rates.length} non faite${rates.length > 1 ? "s" : ""}` : ""), { photos: r.ok });
     const texte = `${pluriel(r.ok.length, "photo mise", "photos mises")} à la corbeille`
       + (r.echecs.length ? ` ; ${pluriel(r.echecs.length, "refusée", "refusées")} par OneDrive` : "")
       + (r.nonTentes.length ? ` ; ${pluriel(r.nonTentes.length, "non tentée", "non tentées")} (${messageErreur(r.erreur)})` : "") + ".";
@@ -654,7 +668,7 @@ async function supprimerSansDemander(ids) {
   bloquer(true);
   try {
     const r = await mettreALaCorbeille(ids);
-    if (r.ok.length) { await noterSuppression(r.ok); await retirer(r.ok); }
+    if (r.ok.length) { await noterSuppression(r.ok); await retirer(r.ok); noter("suppression", `Nouvel essai : ${pluriel(r.ok.length, "photo mise", "photos mises")} à la corbeille`, { photos: r.ok }); }
     donneesChangees(); rafraichir(true);
     const reste = r.echecs.length + r.nonTentes.length;
     message(`${pluriel(r.ok.length, "photo mise", "photos mises")} à la corbeille` + (reste ? ` ; ${nf.format(reste)} toujours impossible${reste > 1 ? "s" : ""}.` : "."));
@@ -670,6 +684,8 @@ async function restaurerPhotos(ids, date) {
     const s = await restaurer(ids, (k, t) => $("#toast-texte").textContent = `Restauration : ${nf.format(k)} / ${nf.format(t)}…`);
     await remettre(s.ok);
     await oublierRestaurees(date, s.ok);
+    noter("restauration", `${pluriel(s.ok.length, "photo restaurée", "photos restaurées")} depuis la corbeille`
+      + (s.echecs.length + s.nonTentes.length ? ` ; ${s.echecs.length + s.nonTentes.length} non restaurée(s)` : ""), { photos: s.ok });
     donneesChangees(); rafraichir(true);
     const texte = `${pluriel(s.ok.length, "photo restaurée", "photos restaurées")}`
       + (s.echecs.length ? ` ; ${pluriel(s.echecs.length, "refusée", "refusées")} par OneDrive (à restaurer depuis la corbeille du site OneDrive)` : "")
@@ -1072,6 +1088,8 @@ async function seDeconnecterTout(demander = true) {
   montrer("#chargement");
   msgChargement("Déconnexion…");
   // plus aucune écriture des tâches de fond (analyse, journal, copie locale, modèles) après l'effacement
+  noter("deconnexion", "Déconnexion de cet appareil (copie locale effacée)");
+  await arreterActivite();   // dernière écriture du journal d'activité avant l'effacement
   arretAnalyse = true; J.arreter(); R.arreter(); cache.bloquer();
   await cache.vider();
   await auth.seDeconnecter();   // efface jetons, réglages locaux et cache des données, puis passe par Microsoft

@@ -3,6 +3,7 @@
 import * as J from "./journal.js";
 import * as mini from "./miniatures.js";
 import { etat } from "./donnees.js";
+import { noter } from "./activite.js";
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...enfants) => {
@@ -47,10 +48,12 @@ function nomsConnus() {
 async function decider(item, nom, carte) {
   const cle = item.id + "#" + item.k;
   J.decider(cle, nom);
+  noter("visage", `À confirmer : ${LIBELLES[nom] || nom} (proposé : ${item.v.auto || "?"})`, { photos: [item.id] });
   carte.remove();
   apres();
   annoncer(`${LIBELLES[nom] || "Nommé : " + nom}.`, async () => {
     J.decider(cle, null);   // annulation : le visage revient dans la liste, sur tous les appareils
+    noter("visage", `À confirmer : décision annulée (${LIBELLES[nom] || nom})`, { photos: [item.id] });
     apres();
     afficher();
     try { await J.enregistrer(); } catch (e) { console.warn("journal", e); }

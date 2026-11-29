@@ -7,6 +7,7 @@ import { adresseFichier, envoyerParSession } from "./graph.js";
 import * as mini from "./miniatures.js";
 import { lecteur, preparerCoupe } from "./mp4.js";
 import { $, nf } from "./outils.js";
+import { noter } from "./activite.js";
 
 let message = () => {}, messageErreur = (e) => String(e), confirmer = async () => false, synchroniser = () => {}, sessionPrete = async () => true;
 export function installer(o) { ({ message, messageErreur, confirmer, synchroniser, sessionPrete } = o); }
@@ -127,11 +128,13 @@ async function creer() {
     const r = await envoyerParSession(`/me/drive/items/${it.parentReference.id}:/${encodeURIComponent(nom)}:`, { taille: c.taille, lire: c.lire },
       { comportement: "rename", signal: arret.signal, progres: (n, t) => etat(`Création de la copie : ${Math.round((100 * n) / t)} % — gardez l'application ouverte.`) });
     etat(`Copie créée : « ${r.name || nom} », à côté de l'originale.`);
+    noter("video", `Copie coupée créée : « ${r.name || nom} » (${mo} Mo, de ${fmt(c.debutReel)} à ${fmt(c.finReelle)}) ; originale « ${p.nom} » inchangée`, { photos: [p.id] });
     message(`Copie coupée créée dans OneDrive : « ${r.name || nom} ». Elle apparaît dans la grille après la synchronisation.`, null, null, 15000);
     synchroniser();
   } catch (e) {
     console.warn("coupe", e);
     etat(arret.signal.aborted ? "Coupe arrêtée : aucune copie créée." : "Coupe impossible : " + messageErreur(e) + ".");
+    noter(arret.signal.aborted ? "video" : "erreur", arret.signal.aborted ? `Coupe de « ${p.nom} » arrêtée` : `Coupe de « ${p.nom} » impossible : ${messageErreur(e)}`, { photos: [p.id] });
   } finally {
     enCours = false; arret = null;
     bouton.textContent = "Créer la copie coupée";

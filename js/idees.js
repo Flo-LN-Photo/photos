@@ -7,6 +7,7 @@
 // Copie sur l'appareil (localStorage) : une idée notée hors ligne part au prochain enregistrement réussi.
 import { graph, ecrireFichierAppli, lireJsonAppli } from "./graph.js";
 import { $, el, quand, appareil, nomAppareil, nommerAppareil, pluriel } from "./outils.js";
+import { noter } from "./activite.js";
 
 const ID = appareil();
 const FICHIER = `idees/${ID}.json`;
@@ -101,6 +102,7 @@ async function ajouter() {
   if (!texte) { champ.focus(); return; }
   const id = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14) + "-" + Math.random().toString(36).slice(2, 6);
   mien.idees[id] = { texte, date: new Date().toISOString(), appareil: nomAppareil() };
+  noter("idee", `Idée ajoutée (${id}) : ${texte.slice(0, 120)}${texte.length > 120 ? "…" : ""}`);
   garderLocal();
   champ.value = "";
   afficher();
@@ -108,6 +110,7 @@ async function ajouter() {
 }
 async function marquer(id, etat) {
   mien.etats[id] = { etat, date: new Date().toISOString(), par: nomAppareil() };
+  noter("idee", `Idée ${id} ${etat === "traitee" ? "marquée traitée" : "rouverte"}`);
   garderLocal();
   afficher();
   await sauver(etat === "traitee" ? "Idée marquée traitée." : "Idée rouverte.");
