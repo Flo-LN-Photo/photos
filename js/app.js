@@ -359,7 +359,9 @@ papiers.installer({ message, messageErreur, estOuvert: () => ongletEst("papiers"
 musique.installer({ message, messageErreur, estOuvert: () => ongletEst("musique"), ouvrirOnglet: (o) => ouvrirOnglet(o) });
 video.installer({ message, messageErreur, confirmer, synchroniser: () => synchroniserDiscret(), sessionPrete: sessionAvantAction });
 nommer.installer({ message, confirmer, nomsFrequents: () => (comptes ||= comptesPersonnes(criteres.auto)).slice(0, 8).map(([n]) => n),
-  apres: () => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond(); if (courantId && !$("#visionneuse").hidden) photoModifiee = courantId; if (courantId) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); } if (fiche.ouverte()) { comptes = null; fiche.rafraichir(); } completerAjouts().catch((e) => console.warn("apprentissage", e)); } });
+  apres: (info = {}) => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond();
+    // soirée proposée seulement après un vrai nom (pas « Inconnu », « Pas un visage », un cadre retiré ni une annulation)
+    if (courantId && !$("#visionneuse").hidden && info.nom && !info.nom.startsWith("__") && !info.annulation) photoModifiee = courantId; if (courantId) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); } if (fiche.ouverte()) { comptes = null; fiche.rafraichir(); } completerAjouts().catch((e) => console.warn("apprentissage", e)); } });
 $("#reglage-analyse").addEventListener("change", (e) => {
   try { localStorage.setItem("pf.analyse", e.target.value); } catch { /* rien */ }
   noter("reglage", `Analyse des nouvelles photos sur cet appareil : « ${e.target.value} »`);
@@ -684,7 +686,7 @@ $("#btn-fin-selection").addEventListener("click", retour);
 
 // ------------------------------------------------------------------ confirmation et message
 // image : vignette à montrer ; saisie : texte à taper pour pouvoir confirmer (gros lots) ; danger : bouton rouge.
-function confirmer({ titre, texte, bouton, image = null, saisie = null, danger = true }) {
+function confirmer({ titre, texte, bouton, image = null, saisie = null, danger = true, toucheSuppr = false }) {
   const d = $("#confirmation"), img = $("#conf-image"), champ = $("#conf-saisie"), oui = $("#conf-oui");
   $("#conf-titre").textContent = titre;
   $("#conf-texte").textContent = texte;
@@ -704,7 +706,8 @@ function confirmer({ titre, texte, bouton, image = null, saisie = null, danger =
     const fin = (v) => { d.close(); oui.onclick = $("#conf-non").onclick = champ.oninput = d.onkeydown = null; ok(v); };
     oui.onclick = () => fin(true);
     // suppression au clavier : Suppr une seconde fois vaut « Mettre à la corbeille » (sauf si un nombre est à taper)
-    d.onkeydown = (e) => { if (e.key === "Delete" && !saisie && !e.repeat && !oui.disabled) { e.preventDefault(); e.stopPropagation(); fin(true); } };   // stop : sinon la visionneuse reçoit aussi la touche et redemande pour la photo suivante
+    // seulement pour une mise à la corbeille (audit n° 3 : Suppr validait aussi « Réunir », « Nouvelle personne »…)
+    d.onkeydown = (e) => { if (toucheSuppr && e.key === "Delete" && !saisie && !e.repeat && !oui.disabled) { e.preventDefault(); e.stopPropagation(); fin(true); } };   // stop : sinon la visionneuse reçoit aussi la touche et redemande pour la photo suivante
     $("#conf-non").onclick = () => fin(false);
     d.oncancel = () => fin(false);
   });
@@ -775,6 +778,7 @@ function confirmerSuppression(ids) {
       + " en principe 30 jours. Elle" + (n > 1 ? "s disparaîtront" : " disparaîtra") + " aussi des autres appareils."
       + (n > SEUIL_LOT ? ` Pour confirmer, tapez le nombre de photos : ${nf.format(n)}.` : ""),
     bouton: "Mettre à la corbeille",
+    toucheSuppr: true,
     image: p0 ? mini.connue(p0.id) || null : null,
     saisie: n > SEUIL_LOT ? String(n) : null,
   });
@@ -1289,12 +1293,26 @@ async function recalculer(photos, { soiree = [], titre }) {
     // des visages peut être reconstruite pendant le calcul, par une synchronisation)
     const visible = (v) => (v.auto && v.niveau >= 1 ? `${v.auto}|${v.niveau}` : "");
     const avant = new Map(visages.map((x) => [x.cle, visible(x.v)]));
-    let dernier = 0;
-    const res = await R.reclasser(visages, { soiree, progres: (i, n) => {
-      if (Date.now() - dernier > 400) { dernier = Date.now(); $("#toast-texte").textContent = `${titre} : ${nf.format(i)} / ${nf.format(n)} visages…`; }
-    } });
-    P.ajouter(res);
-    J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond();
+    // par paquets d'environ 1 000 visages (photo entière dans un même paquet) : chaque paquet est appliqué et
+    // enregistré aussitôt ; une coupure du fil de calcul refait les références puis reprend le paquet (audit n° 7)
+    let dernier = 0, faits = 0, enregistre = true;
+    for (let debut = 0; debut < visages.length;) {
+      let fin = Math.min(visages.length, debut + 1000);
+      while (fin < visages.length && visages[fin].p.id === visages[fin - 1].p.id) fin++;
+      const paquet = visages.slice(debut, fin);
+      const progres = (i) => { if (Date.now() - dernier > 400) { dernier = Date.now(); $("#toast-texte").textContent = `${titre} : ${nf.format(faits + i)} / ${nf.format(visages.length)} visages…`; } };
+      let res;
+      for (let essai = 0; ; essai++) {
+        try { res = await R.reclasser(paquet, { soiree, progres }); break; }
+        catch (e) { if (e?.name !== "AbortError" || essai >= 2) throw e; await R.preparerClassement(); }
+      }
+      P.ajouter(res);
+      J.appliquer(); donneesChangees();
+      try { await P.enregistrer(); } catch (e) { console.warn("propositions", e); enregistre = false; }
+      faits += paquet.length;
+      debut = fin;
+    }
+    majConfirmer(); rafraichirFond();
     let changes = 0, nouveauxNoms = 0;
     const actuels = new Map();
     for (const vs of etat.visages.values()) for (const v of vs) actuels.set(P.cleDe(v), v);
@@ -1307,7 +1325,8 @@ async function recalculer(photos, { soiree = [], titre }) {
     if (courantId && ids.has(courantId) && !$("#visionneuse").hidden) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); }
     const bilan = `${nf.format(visages.length)} visages revus, ${nf.format(nouveauxNoms)} nouveaux noms proposés, ${nf.format(changes)} propositions changées en tout`;
     noter("analyse", `${titre} : ${bilan} (${photos.length} photos)`);
-    await P.enregistrer().then(() => message(`${titre} : ${bilan}.`, null, null, 10000)).catch((e) => { console.warn("propositions", e); message("Résultat gardé sur cet appareil : il partira dans OneDrive au prochain essai (connexion ?).", null, null, 8000); });
+    if (enregistre) message(`${titre} : ${bilan}.`, null, null, 10000);
+    else { P.reessayerPlusTard(); message(`${titre} : ${bilan}. Pas encore enregistré dans OneDrive : nouvel essai dans une minute (gardez l'appli ouverte).`, null, null, 10000); }
   } catch (e) {
     console.warn("recalcul", e);
     message(`${titre} impossible pour l'instant : ${messageErreur(e)}`);
@@ -1334,8 +1353,16 @@ function proposerSoiree() {
   if (!p0) return;
   const soiree = photosSoiree(p0);
   if (soiree.length < 2) return;
-  message(`Vous avez nommé des visages sur cette photo. Mettre à jour la reconnaissance des ${nf.format(soiree.length)} photos de la même soirée ?`, "Mettre à jour",
-    () => recalculer(soiree, { soiree, titre: "Reconnaissance de la soirée" }), 15000);
+  // au téléphone en données mobiles, pas de proposition (elle téléchargerait ≈ 34 Mo d'empreintes ; audit n° 19)
+  if (TELEPHONE && navigator.connection?.type === "cellular") return;
+  let essais = 0;
+  const poser = () => {
+    // un message avec « Annuler » (nom qu'on vient de donner) est encore affiché : on attend qu'il se ferme (audit n° 10)
+    if (!$("#toast").hidden && !$("#toast-bouton").hidden && $("#toast-bouton").textContent === "Annuler" && ++essais < 20) { setTimeout(poser, 1000); return; }
+    message(`Vous avez nommé des visages sur une photo. Mettre à jour la reconnaissance des ${nf.format(soiree.length)} photos de la même soirée ?`, "Mettre à jour",
+      () => recalculer(soiree, { soiree, titre: "Reconnaissance de la soirée" }), 15000);
+  };
+  poser();
 }
 // Déconnexion : efface de l'appareil la copie des données (liste, noms, empreintes des visages, modèles, réglages
 // locaux) et ferme la session Microsoft du navigateur. Rien n'est supprimé dans OneDrive.
@@ -1763,7 +1790,8 @@ document.addEventListener("keydown", (e) => {
   // la confirmation habituelle s'ouvre (Suppr une 2e fois ou « Mettre à la corbeille » pour valider, Échap pour annuler)
   if (e.key === "Delete" && !saisie && !fenetre && !e.repeat) {
     if (!$("#visionneuse").hidden) { if (!envoi.ouvert() && !$("#btn-supprimer-vis").disabled) { e.preventDefault(); $("#btn-supprimer-vis").click(); } }
-    else if (!$("#appli").hidden && selection.size && !$("#btn-supprimer-sel").disabled) { e.preventDefault(); $("#btn-supprimer-sel").click(); }
+    // sélection : seulement dans la grille des photos, hors écran d'envoi (audit n° 18)
+    else if (!$("#appli").hidden && ongletCourant === "photos" && modeSelection && !envoi.lotOuvert() && selection.size && !$("#btn-supprimer-sel").disabled) { e.preventDefault(); $("#btn-supprimer-sel").click(); }
     return;
   }
   if ($("#visionneuse").hidden) return;

@@ -13,8 +13,9 @@ const FICHIER = "noms.json";
 let renommages = {}, nonReconnus = {}, eTag = null;
 // « Ne plus chercher cette personne » (comme « à ne pas reconnaître » de Qui est-ce) : non_reconnus = { nom: { oui, date } }.
 // La reconnaissance ne la propose plus ; les visages nommés à la main gardent leur nom.
-export const estNonReconnu = (nom) => !!nom && !!nonReconnus[nom]?.oui;
-export const listeNonReconnus = () => Object.keys(nonReconnus).filter((n) => nonReconnus[n].oui);
+// comparé au nom FINAL (audit n° 14 : « ne plus chercher A » puis A renommé en B : B restait cherché)
+export const listeNonReconnus = () => [...new Set(Object.keys(nonReconnus).filter((n) => nonReconnus[n].oui).map((n) => canon(n)))];
+export const estNonReconnu = (nom) => !!nom && listeNonReconnus().includes(canon(nom));
 
 export function canon(nom) {
   let n = nom;
@@ -59,10 +60,17 @@ async function ecrire() {
 async function changer(modifier) {
   const avant = structuredClone(renommages), avantNR = structuredClone(nonReconnus);
   modifier();
-  try { await ecrire(); } catch (e) { renommages = avant; nonReconnus = avantNR; throw e; }
+  // échec : tout revient comme avant, et l'eTag est oublié pour forcer une relecture + fusion à la prochaine écriture
+  // (audit n° 8 : sinon un renommage fait entre-temps sur un autre appareil pouvait être écrasé)
+  try { await ecrire(); } catch (e) { renommages = avant; nonReconnus = avantNR; eTag = null; throw e; }
 }
 export function nePlusChercher(nom, oui) {
-  return changer(() => { nonReconnus[nom] = { oui: !!oui, date: new Date().toISOString(), appareil: nomAppareil() }; });
+  return changer(() => {
+    const r = { oui: !!oui, date: new Date().toISOString(), appareil: nomAppareil() };
+    nonReconnus[nom] = r;
+    // chercher de nouveau : aussi sous ses anciens noms (renommée depuis)
+    if (!oui) for (const k of Object.keys(nonReconnus)) if (canon(k) === canon(nom)) nonReconnus[k] = { ...r };
+  });
 }
 export function renommer(ancien, nouveau) {
   return changer(() => {

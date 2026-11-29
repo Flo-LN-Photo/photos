@@ -287,6 +287,7 @@ const tete = el("div", { class: "papiers-tete" }, champ), liste = el("div");
 
 function ouvrirDocument(x) {
   ouvert = x;
+  noter("papiers", `Document ouvert : ${x.nom}`);
   afficher();
   $("#vue-papiers").scrollTop = 0;
 }
@@ -313,7 +314,6 @@ function afficherDocument(zone) {
     ici.replaceChildren(el("p", { class: "petit marge" }, e.status === 404 ? "Ce document n'est plus à cet endroit dans OneDrive (déplacé ou supprimé depuis la préparation de l'index)."
       : horsLigne ? "Pas de connexion : seuls les documents épinglés se lisent hors ligne." : "Aperçu impossible : " + messageErreur(e)));
   });
-  noter("papiers", `Document ouvert : ${x.nom}`);
 }
 
 // ------------------------------------------------------------------ PDF.js (appareils sans lecteur PDF : Android)
@@ -490,4 +490,6 @@ export function fermerHaut() {
   if (courant !== 0 && dossiers[courant]) { courant = Math.max(0, dossiers[courant].parent); afficherListe(); return "dossier"; }
   return false;
 }
-export function quitter() { numero++; liberer(); fermerPdf(); }
+// En quittant l'onglet, le document est libéré : il sera réaffiché au retour (audit n° 1 du 29/11 : sinon il restait
+// vide ou sur « Chargement… »). Le journal d'activité ne le note qu'à l'ouverture (ouvrirDocument), pas au retour.
+export function quitter() { numero++; liberer(); fermerPdf(); affiche = null; }

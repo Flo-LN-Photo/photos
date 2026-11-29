@@ -39,11 +39,14 @@ export function ajouter(nouvelles) {
   const date = new Date().toISOString();
   for (const [k, [nom, niveau, score]] of nouvelles) miennes[k] = toutes[k] = [nom, niveau, Math.round(score * 1000) / 1000, date];
 }
+let aEcrire = false, minuterie = null;
 export async function enregistrer() {
+  aEcrire = true;
   for (let essai = 0; essai < 3; essai++) {
     try {
       const r = await ecrireFichierAppli(fichier, JSON.stringify({ version: 1, appareil: ID, maj: new Date().toISOString(), propositions: miennes }), eTag, { creation: !eTag });
       eTag = r.eTag || null;
+      aEcrire = false;
       return;
     } catch (e) {
       if (e.status !== 412 && e.status !== 409) throw e;
@@ -52,7 +55,14 @@ export async function enregistrer() {
       eTag = t;
     }
   }
+  throw new Error("reco : trop d'écritures en même temps");   // audit n° 7 : jamais de faux succès
 }
+// échec d'écriture : nouvel essai dans une minute, et au passage en arrière-plan (comme le journal)
+export function reessayerPlusTard() {
+  clearTimeout(minuterie);
+  minuterie = setTimeout(() => enregistrer().catch(() => reessayerPlusTard()), 60000);
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && aEcrire) enregistrer().catch(() => {}); });
 
 // Appliqué dans journal.appliquer(), après les journaux et avant les renommages : la proposition d'origine est gardée
 // (_base) pour être rétablie si la nouvelle disparaît ; un visage nommé à la main n'est pas touché.

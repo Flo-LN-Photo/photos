@@ -111,6 +111,16 @@ export function decider(cle, nom) {
   modifie = true;
 }
 
+// « Annuler » rétablit la décision d'AVANT (audit n° 2 du 29/11 : une décision vide effaçait une correction plus
+// ancienne, ou faisait disparaître un cadre ajouté à la main). decisionBrute : à lire avant de décider.
+export const decisionBrute = (cle) => (fusion.decisions[cle] ? { ...fusion.decisions[cle] } : null);
+export function retablir(cle, ancienne) {
+  if (!ancienne) { decider(cle, null); return; }
+  mien.decisions[cle] = { ...ancienne, date: new Date().toISOString() };
+  fusion.decisions[cle] = mien.decisions[cle];
+  modifie = true;
+}
+
 // Écriture du journal dans OneDrive. Une seule à la fois ; un changement fait pendant une écriture (deux choix rapides
 // dans « À confirmer ») en relance une autre aussitôt après ; un échec garde le changement à écrire (« modifie »).
 // Le journal n'étant pas gardé sur l'appareil, il est aussi écrit quand l'application passe en arrière-plan.
@@ -316,8 +326,19 @@ export function aConfirmer() {
   for (const [id, a] of Object.entries(fusion.photos)) {
     const p = etat.parId.get(id);
     if (!p || p.cat || p.q) continue;
+    const actuels = etat.visages.get(p.c) || [];
     a.visages.forEach((v, k) => {
-      if ((v.niveau === "confirmer" || v.niveau === "a_nommer") && !decisionDe(id + "#" + k)) out.push({ id, k, v });
+      if (decisionDe(id + "#" + k)) return;
+      // nom proposé recalculé (propositions.js, après « Mettre à jour la reconnaissance ») : il remplace celui de
+      // l'analyse, en premier choix (audit n° 5 du 29/11 : l'onglet contredisait la visionneuse)
+      const ev = actuels[k];
+      let w = v;
+      if (ev?.recalcule) {
+        const niveau = ev.niveau === 2 ? "sur" : ev.niveau === 1 ? "confirmer" : ev.auto ? "a_nommer" : "inconnu";
+        w = { ...v, niveau, auto: ev.auto, score: ev.proba ?? v.score,
+          top: ev.auto ? [[ev.auto, ev.proba ?? 0], ...(v.top || []).filter(([n]) => n !== ev.auto)] : v.top };
+      }
+      if (w.niveau === "confirmer" || w.niveau === "a_nommer") out.push({ id, k, v: w });
     });
   }
   return out.sort((a, b) => b.v.score - a.v.score);

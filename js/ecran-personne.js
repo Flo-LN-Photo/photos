@@ -146,11 +146,12 @@ async function retirerIntrus() {
   const f = etatFiche, choisis = [...f.intrus].map((i) => f.liste[i]);
   if (!choisis.length) return;
   const cles = choisis.map((x) => nommer.cleDe(x.v));
+  const anciennes = new Map(cles.map((c) => [c, J.decisionBrute(c)]));   // « Annuler » les rétablit
   for (const c of cles) J.decider(c, "__inconnu__");
   noter("visage", `Fiche de ${f.nom} : ${choisis.length} visage(s) retiré(s) (marqués « Inconnu »)`, { photos: [...new Set(choisis.map((x) => x.p.id))] });
   apres();
   rafraichir();
-  await enregistrer(`${choisis.length} visage(s) retiré(s) de ${f.nom}.`, () => { for (const c of cles) J.decider(c, null); });
+  await enregistrer(`${choisis.length} visage(s) retiré(s) de ${f.nom}.`, () => { for (const c of cles) J.retablir(c, anciennes.get(c)); });
 }
 
 async function confirmerProposes(liste) {
@@ -159,23 +160,33 @@ async function confirmerProposes(liste) {
   if (!(await confirmer({ titre: `Confirmer ${nf.format(liste.length)} visages pour ${f.nom} ?`, bouton: "Confirmer", danger: false,
     texte: "Les visages proposés affichés et non marqués deviennent des noms donnés à la main. Ils servent ensuite d'exemples à la reconnaissance." }))) return;
   const cles = liste.map((x) => nommer.cleDe(x.v));
+  const anciennes = new Map(cles.map((c) => [c, J.decisionBrute(c)]));
   for (const c of cles) J.decider(c, f.nom);
   noter("visage", `Fiche de ${f.nom} : ${liste.length} nom(s) proposé(s) confirmé(s)`);
   apres();
   rafraichir();
-  await enregistrer(`${liste.length} visage(s) confirmé(s) pour ${f.nom}.`, () => { for (const c of cles) J.decider(c, null); });
+  await enregistrer(`${liste.length} visage(s) confirmé(s) pour ${f.nom}.`, () => { for (const c of cles) J.retablir(c, anciennes.get(c)); });
 }
 
 async function renommer(saisi) {
-  const f = etatFiche, nouveau = String(saisi || "").trim().replace(/\s+/g, " ");
-  if (!nouveau || nouveau === f.nom) return;
+  const f = etatFiche;
+  let nouveau = String(saisi || "").trim().replace(/\s+/g, " ");
+  if (!nouveau) return;
   if (nouveau.startsWith("__")) { message("Ce nom n'est pas possible."); return; }
-  const existe = [...etat.visages.values()].some((vs) => vs.some((v) => v.nom === nouveau || v.auto === nouveau));
+  // nom existant cherché sans tenir compte des majuscules ni des accents, et ramené à son nom actuel (audit n° 15 :
+  // « a » pour « A » créait une autre personne ; un ancien nom défaisait un renommage)
+  const connus = new Set();
+  for (const vs of etat.visages.values()) for (const v of vs) { if (v.nom && !v.nom.startsWith("__")) connus.add(v.nom); if (v.auto) connus.add(v.auto); }
+  for (const [a] of N.actifs()) connus.add(a);
+  const trouve = [...connus].find((n) => n.localeCompare(nouveau, "fr", { sensitivity: "base" }) === 0);
+  if (trouve) nouveau = N.canon(trouve);
+  if (nouveau === f.nom) { message(`C'est déjà le nom de cette personne.`, null, null, 3000); return; }
+  const existe = !!trouve;
   const ok = await confirmer(existe
     ? { titre: `Réunir « ${f.nom} » avec « ${nouveau} » ?`, bouton: "Réunir", danger: true,
       texte: `Toutes les photos de ${f.nom} passeront au nom de ${nouveau}, sur tous les appareils. On ne pourra pas les séparer ensuite d'un seul geste.` }
     : { titre: `Renommer « ${f.nom} » en « ${nouveau} » ?`, bouton: "Renommer", danger: false,
-      texte: "Le nouveau nom s'applique à toutes ses photos, sur tous les appareils (et dans les noms inscrits dans les photos)." });
+      texte: "Le nouveau nom s'applique à toutes ses photos, sur tous les appareils. Les noms déjà inscrits dans les fichiers des photos ne changent pas encore." });
   if (!ok) return;
   try { await N.renommer(f.nom, nouveau); }
   catch (e) { message("Renommage impossible pour l'instant : " + (e.message || e)); return; }
@@ -288,11 +299,12 @@ async function nommerGroupe(x, saisi) {
       texte: "Ce nom n'existe pas encore. Vérifiez l'orthographe : une faute créerait une autre personne." }))) return;
   }
   const cles = choisis.map((y) => nommer.cleDe(y.v));
+  const anciennes = new Map(cles.map((c) => [c, J.decisionBrute(c)]));
   for (const c of cles) J.decider(c, nom);
   const libelle = nom === "__inconnu__" ? "« Inconnu »" : nom;
   noter("visage", `Groupe nommé : ${choisis.length} visage(s) → ${libelle}`, { photos: [...new Set(choisis.map((y) => y.p.id))] });
   apres();
   G.index = null; G.intrus = new Set();
   afficherGroupes();
-  await enregistrer(`${choisis.length} visage(s) nommé(s) ${libelle}.`, () => { for (const c of cles) J.decider(c, null); });
+  await enregistrer(`${choisis.length} visage(s) nommé(s) ${libelle}.`, () => { for (const c of cles) J.retablir(c, anciennes.get(c)); });
 }

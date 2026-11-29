@@ -122,13 +122,17 @@ export async function preparer(progres = () => {}) {
 }
 // Références (visages nommés) : empreintes liées à la version de la base (un nouvel export les fait retélécharger),
 // confiées au fil de calcul. Refaites seules si le fil s'arrête en cours de route (les modèles restent chargés).
-async function preparerReferences(progres = () => {}) {
-  const e = await fichierGarde(`base/${etat.version}/empreintes.f16`, (r, t) => progres(`Visages connus : ${Math.round((100 * r) / t)} %`), etat.cree);
-  const sig = signature();
-  embBrut = e;   // gardé pour relire l'empreinte d'un visage du catalogue (recalcul des noms proposés)
-  construireReferences(depuisFloat16(e), await exemplesAppris());
-  signatureRefs = sig;
-  await confierReferences();
+// Une seule préparation à la fois, et les références en service ne sont remplacées qu'une fois les nouvelles prêtes
+// (audit n° 6 du 29/11 : pendant le transfert au fil de calcul, un classement concurrent lisait un tableau vide).
+let preparation = null;
+function preparerReferences(progres = () => {}) {
+  return (preparation ||= (async () => {
+    const e = await fichierGarde(`base/${etat.version}/empreintes.f16`, (r, t) => progres(`Visages connus : ${Math.round((100 * r) / t)} %`), etat.cree);
+    const sig = signature();
+    embBrut = e;   // gardé pour relire l'empreinte d'un visage du catalogue (recalcul des noms proposés)
+    await confierReferences(construireReferences(depuisFloat16(e), await exemplesAppris()));
+    signatureRefs = sig;
+  })().finally(() => { preparation = null; }));
 }
 
 // Exemples appris dans l'application (journal.js, « apprentissage ») : visages nommés des photos récentes et visages
@@ -213,7 +217,9 @@ export async function reclasser(visages, { soiree = [], progres = () => {}, arre
     }
     const exclus = nommesSur.get(x.p.id);
     if (exclus.size) classement = classement.filter(([n]) => !exclus.has(n));
-    const d = decider(classement, Math.min(x.v.b[2], x.v.b[3]) * 640);
+    // taille en pixels sur l'image réduite à 640 px (grand côté), comme à l'analyse (audit n° 11)
+    const W = x.p.w || 640, H = x.p.h || 640, k640 = 640 / Math.max(W, H, 1);
+    const d = decider(classement, Math.min(x.v.b[2] * W * k640, x.v.b[3] * H * k640));
     const res = { cle: x.cle, nom: d.auto, niveau: NIVEAU[d.niveau] || 0, score: d.score, ancien: x.v.niveau };
     if (!parPhoto.has(x.p.id)) parPhoto.set(x.p.id, []);
     parPhoto.get(x.p.id).push(res);
@@ -287,23 +293,23 @@ export function construireReferences(emb, appris = [], s = seuils) {   // export
   ajoutes.forEach((x, i) => { R.set(x.e, (debut + i) * 512); proprio.push(numero(x.nom)); annees.push(enAnnees(x.dt)); lignes.push(-1); });
   const nais = {};
   for (const [n, [tot, prob]] of Object.entries(etat.naissances || {})) nais[n] = [enAnnees(tot), enAnnees(prob)];
-  refs = { R, noms, proprio: Int32Array.from(proprio), annees: Float64Array.from(annees), n: lignes.length, nais, top: s.top || 3 };
-  return refs;
+  return { R, noms, proprio: Int32Array.from(proprio), annees: Float64Array.from(annees), n: lignes.length, nais, top: s.top || 3 };
 }
 // Références confiées au fil de calcul (transférées : le fil principal ne garde plus les ≈ 35 Mo) ; sinon gardées ici.
-async function confierReferences() {
+// « refs » ne change qu'à la fin : jusque-là, les anciennes restent en service.
+async function confierReferences(r) {
   try {
-    const { R, proprio, annees } = refs;
-    await travail({ type: "refs", refs }, [R.buffer, proprio.buffer, annees.buffer]);
-    refs = { noms: refs.noms, dansLeFil: true };
+    await travail({ type: "refs", refs: r }, [r.R.buffer, r.proprio.buffer, r.annees.buffer]);
+    refs = { noms: r.noms, dansLeFil: true };
   } catch (e) {
     if (!filIndisponible(e)) throw e;
     // fil absent avant le transfert : les références restent utilisables ici ; fil perdu APRÈS le transfert (tableaux
     // vidés) : elles seront refaites depuis le cache à la photo suivante
-    if (refs.R && refs.R.byteLength === 0) {
+    if (r.R.byteLength === 0) {
       refs = null;
       throw Object.assign(new Error("calcul interrompu, reprise à la photo suivante"), { name: "AbortError" });
     }
+    refs = r;
   }
 }
 async function classerQuelquePart(e, annee) {
@@ -330,6 +336,8 @@ async function imageReduite(blob) {
 // Score de chaque personne pour une empreinte (même règle que serveur.classer, top = 3).
 export function classer(e, anneePhoto) {
   const { R, noms, proprio, annees, n, nais } = refs, top = seuils.top || 3;
+  // tableau vidé (transféré au fil de calcul entre-temps) : jamais de scores faux, c'est une coupure (reprise)
+  if (!R || R.length < n * 512) throw Object.assign(new Error("références en cours de préparation"), { name: "AbortError" });
   const sim = new Float32Array(n);
   for (let i = 0; i < n; i++) { let s = 0; const o = i * 512; for (let j = 0; j < 512; j++) s += R[o + j] * e[j]; sim[i] = s; }
   const parNom = noms.map(() => []);

@@ -39,12 +39,13 @@ function vignette(p, b) {
 async function decider(v, nom, texte) {
   const cle = cleDe(v);
   const photo = photoOuverte?.id || (v.nouveau ? String(v.id).split("#")[0] : null);
+  const ancienne = J.decisionBrute(cle);   // « Annuler » la rétablit
   J.decider(cle, nom);
   noter("visage", `Visionneuse : ${texte} (avant : ${v.nom || (v.auto ? v.auto + " proposé" : "sans nom")} ; ${v.ajout ? "visage ajouté à la main" : v.nouveau ? "photo récente" : "catalogue, visage " + v.id})`,
     photo ? { photos: [photo] } : {});
   fermer();
-  apres();
-  message(texte, "Annuler", () => { J.decider(cle, null); noter("visage", `Visionneuse : correction annulée (${cle})`); apres(); J.enregistrer().catch(() => {}); }, 15000);
+  apres({ nom });
+  message(texte, "Annuler", () => { J.retablir(cle, ancienne); noter("visage", `Visionneuse : correction annulée (${cle})`); apres({ annulation: true }); J.enregistrer().catch(() => {}); }, 15000);
   try { await J.enregistrer(); }
   catch (e) { console.warn("journal", e); message("Nom gardé sur cet appareil : il partira dans OneDrive au prochain essai (connexion ?).", null, null, 8000); }
 }
