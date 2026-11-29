@@ -483,17 +483,24 @@ function ligneElement(L) {
     const c = el("button", { class: "vignette" + (p.ty === "v" ? " video" : "") + (selection.has(p.id) ? " choisie" : ""),
       style: `width:${cote}px;height:${cote}px`, "aria-label": p.nom, "data-id": p.id });
     const coche = el("span", { class: "coche", "aria-hidden": "true" });
-    coche.addEventListener("click", (ev) => { ev.stopPropagation(); basculerChoix(p.id); });   // case à cocher (souris)
+    // case à cocher (souris) ; Maj + clic : toute la plage depuis la dernière photo choisie (demande du 2026-11-29)
+    coche.addEventListener("click", (ev) => { ev.stopPropagation(); if (ev.shiftKey) choisirPlage(p.id); else basculerChoix(p.id); });
     c.append(coche);
-    c.addEventListener("click", () => {
+    c.addEventListener("click", (ev) => {
       if (appuiLongFait) { appuiLongFait = false; return; }
+      if (ev.shiftKey && (modeSelection || dernierChoix)) { ev.preventDefault(); choisirPlage(p.id); return; }
       if (modeSelection) basculerChoix(p.id); else ouvrir(i);
     });
-    // appui long (téléphone) : entre en sélection
+    // appui long (téléphone) : entre en sélection, puis le doigt qui glisse choisit les photos survolées ; en
+    // sélection, un appui long sur une autre photo choisit toute la plage depuis la dernière photo touchée
     c.addEventListener("pointerdown", (ev) => {
       if (ev.pointerType !== "touch") return;
       const x0 = ev.clientX, y0 = ev.clientY;
-      const t = setTimeout(() => { appuiLongFait = true; navigator.vibrate?.(25); basculerChoix(p.id); }, 500);
+      const t = setTimeout(() => {
+        appuiLongFait = true; navigator.vibrate?.(25);
+        if (modeSelection && dernierChoix && dernierChoix !== p.id) choisirPlage(p.id);
+        else { basculerChoix(p.id); if (selection.has(p.id)) commencerGlisse(p.id, x0, y0); }
+      }, 500);
       const annuler = () => { clearTimeout(t); c.removeEventListener("pointerup", annuler); c.removeEventListener("pointercancel", annuler); c.removeEventListener("pointermove", bouge); };
       const bouge = (m) => { if (Math.hypot(m.clientX - x0, m.clientY - y0) > 10) annuler(); };
       c.addEventListener("pointerup", annuler);
@@ -512,12 +519,68 @@ function ligneElement(L) {
 
 // ------------------------------------------------------------------ sélection (cases à cocher, appui long)
 const selection = new Set();
-let modeSelection = false, appuiLongFait = false;
+let modeSelection = false, appuiLongFait = false, dernierChoix = null;   // dernierChoix : départ d'une plage
 function basculerChoix(id) {
   if (selection.has(id)) selection.delete(id); else selection.add(id);
+  dernierChoix = id;
   if (selection.size && !modeSelection) entrerSelection();
   majSelection();
 }
+// Plage (demande du 2026-11-29) : toutes les photos VISIBLES (filtres actifs) entre la dernière photo choisie et
+// celle-ci, ajoutées à la sélection.
+function choisirPlage(id) {
+  const a = liste.findIndex((p) => p.id === dernierChoix), b = liste.findIndex((p) => p.id === id);
+  if (a < 0 || b < 0) { basculerChoix(id); return; }
+  const avant = selection.size;
+  for (let k = Math.min(a, b); k <= Math.max(a, b); k++) selection.add(liste[k].id);
+  dernierChoix = id;
+  if (!modeSelection) entrerSelection();
+  majSelection();
+  message(`${pluriel(selection.size - avant, "photo ajoutée", "photos ajoutées")} (plage de ${nf.format(Math.abs(b - a) + 1)}).`, null, null, 2500);
+}
+
+// Glisser après l'appui long (téléphone) : les photos entre la première et celle sous le doigt sont choisies ; près du
+// haut ou du bas de la grille, elle défile toute seule. Le défilement normal est bloqué pendant ce geste.
+let glisse = null;
+function commencerGlisse(id, x, y) {
+  glisse = { debut: liste.findIndex((p) => p.id === id), base: new Set(selection), x, y, vitesse: 0, boucle: null };
+  if (glisse.debut < 0) { glisse = null; return; }
+}
+function majGlisse() {
+  if (!glisse) return;
+  const cible = document.elementFromPoint(glisse.x, glisse.y)?.closest(".vignette");
+  const i = cible ? liste.findIndex((p) => p.id === cible.dataset.id) : -1;
+  if (i < 0) return;
+  selection.clear();
+  for (const id of glisse.base) selection.add(id);
+  for (let k = Math.min(glisse.debut, i); k <= Math.max(glisse.debut, i); k++) selection.add(liste[k].id);
+  dernierChoix = liste[i].id;
+  majSelection();
+}
+function defilerGlisse() {
+  if (!glisse) return;
+  if (glisse.vitesse) { conteneur.scrollTop += glisse.vitesse; dessiner(); majGlisse(); }
+  glisse.boucle = setTimeout(defilerGlisse, 16);   // ≈ 60 fois par seconde
+}
+conteneur.addEventListener("touchmove", (e) => {
+  if (!glisse) return;
+  e.preventDefault();   // la grille ne défile pas sous le doigt : c'est une sélection
+  const t = e.touches[0], r = conteneur.getBoundingClientRect(), bord = 70;
+  glisse.x = t.clientX; glisse.y = t.clientY;
+  glisse.vitesse = t.clientY < r.top + bord ? -Math.ceil((r.top + bord - t.clientY) / 4)
+    : t.clientY > r.bottom - bord ? Math.ceil((t.clientY - (r.bottom - bord)) / 4) : 0;
+  if (!glisse.boucle) glisse.boucle = setTimeout(defilerGlisse, 16);
+  majGlisse();
+}, { passive: false });
+// fin du geste : si le doigt a glissé, aucun « click » ne suit, l'indicateur d'appui long est donc remis à zéro ici
+// (sinon le toucher suivant serait ignoré)
+const finGlisseSelection = () => {
+  if (!glisse) return;
+  clearTimeout(glisse.boucle); glisse = null;
+  setTimeout(() => { appuiLongFait = false; }, 400);
+};
+conteneur.addEventListener("touchend", finGlisseSelection);
+conteneur.addEventListener("touchcancel", finGlisseSelection);
 function entrerSelection() {
   modeSelection = true;
   history.pushState("panneau", "");
@@ -526,6 +589,8 @@ function entrerSelection() {
 function sortirSelection() {
   modeSelection = false;
   selection.clear();
+  dernierChoix = null;
+  finGlisseSelection();
   document.body.classList.remove("selection");
   majSelection();
 }
@@ -533,7 +598,7 @@ function majSelection() {
   $("#barre-selection").hidden = !modeSelection;
   $("#barre").hidden = modeSelection;
   $("#nb-selection").textContent = `${nf.format(selection.size)} ${selection.size > 1 ? "photos choisies" : "photo choisie"}`;
-  $("#btn-envoyer-sel").disabled = $("#btn-supprimer-sel").disabled = !selection.size;
+  $("#btn-envoyer-sel").disabled = $("#btn-supprimer-sel").disabled = $("#btn-album-sel").disabled = !selection.size;
   for (const v of grille.querySelectorAll(".vignette")) v.classList.toggle("choisie", selection.has(v.dataset.id));
 }
 // en sélection, toucher le titre d'un mois choisit (ou retire) tout le mois ; pas pour « Date inconnue » (des milliers
