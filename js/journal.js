@@ -101,9 +101,42 @@ export function decider(cle, nom) {
 let enregistrement = null, modifie = false, arrete = false;
 export const aEnregistrer = () => modifie;
 export function arreter() { arrete = true; }   // déconnexion : plus aucune écriture
+
+// Empreintes des visages (audit I10, 2026-11-29) : 512 nombres par visage (≈ 1,4 Ko), qui faisaient l'essentiel du
+// journal et étaient réécrites à chaque enregistrement. Elles partent maintenant, une seule fois, dans un fichier à part
+// en ajout seul (journaux/empreintes/<appareil>-<horodatage>.json : { photos: { id: [empreinte de chaque visage] } }),
+// gardé pour un futur usage (références de la reconnaissance) ; le journal ne garde que cadres, décisions et noms.
+// Une entrée n'est allégée qu'APRÈS l'écriture réussie de ses empreintes (audit I4 de la livraison I) : si ce fichier
+// ne peut pas être écrit, elles restent dans le journal et un nouvel essai est prévu. Les anciennes entrées qui en
+// contiennent encore sont traitées de même. (Un même lot peut exceptionnellement être écrit deux fois, page fermée
+// entre les deux écritures : les lecteurs gardent la première empreinte de chaque photo.)
+let reessaiEmpreintes = null;
+async function sortirEmpreintes() {
+  const photos = {};
+  for (const [id, a] of Object.entries(mien.photos)) if (a?.visages?.some((v) => v.e)) photos[id] = a.visages.map((v) => v.e || null);
+  const ids = Object.keys(photos);
+  if (!ids.length) return;
+  try {
+    await ecrireFichierAppli(`journaux/empreintes/${APPAREIL}-${Date.now().toString(36)}.json`,
+      JSON.stringify({ version: 1, appareil: APPAREIL, date: new Date().toISOString(), format: "float16 petit-boutiste en base64, 512 valeurs", photos }), null, { creation: true });
+  } catch (e) {
+    // journal écrit avec ses empreintes cette fois-ci ; nouvel essai dans 5 minutes (pas en boucle immédiate)
+    console.warn("empreintes", e);
+    if (!reessaiEmpreintes && !arrete) reessaiEmpreintes = setTimeout(() => { reessaiEmpreintes = null; modifie = true; enregistrer().catch(() => {}); }, 300000);
+    return;
+  }
+  for (const id of ids) {
+    const a = mien.photos[id];
+    const allege = { ...a, visages: a.visages.map(({ e, ...v }) => v) };
+    if (fusion.photos[id] === a) fusion.photos[id] = allege;
+    mien.photos[id] = allege;
+  }
+}
+
 async function ecrireUneFois() {
   mien.maj = new Date().toISOString();
   modifie = false;
+  await sortirEmpreintes();
   try {
     // première écriture : seulement si le fichier n'existe pas encore (deux onglets ne s'écrasent pas)
     const r = await ecrireFichierAppli(`journaux/${APPAREIL}.json`, JSON.stringify(mien), eTag, { creation: !eTag });
@@ -114,6 +147,7 @@ async function ecrireUneFois() {
       // le même appareil a écrit entre-temps (autre onglet) : on fusionne avec sa version puis on réécrit
       const { donnees, eTag: t } = await lireJsonAppli(`journaux/${APPAREIL}.json`);
       fusionnerDans(mien, donnees);
+      await sortirEmpreintes();   // la version de l'autre onglet peut en contenir encore
       const r = await ecrireFichierAppli(`journaux/${APPAREIL}.json`, JSON.stringify(mien), t);
       eTag = r.eTag || null;
       fusionner();

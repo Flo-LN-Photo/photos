@@ -13,6 +13,59 @@ import { depuisFloat16 } from "./visages.js";
 
 let ort = null, yunet = null, arcface = null, refs = null, seuils = null;
 
+// ------------------------------------------------------------------ fil de calcul (audit I10, 2026-11-29)
+// Décodage + réduction de la miniature et classement des empreintes tournent dans analyse-travail.js (mêmes fonctions) :
+// la grille ne saccade plus pendant l'analyse. Si le navigateur refuse ce fil, tout se fait ici, comme avant.
+// Le fil annonce qu'il est chargé (« pret ») avant tout envoi : rien n'est transféré à un fil qui n'a pas pu se charger
+// (audit I3 de la livraison I). Chaque demande a une limite de temps (60 s) ; un fil muet est arrêté (audit M2).
+let travailleur = null, pretFil = null, travailHS = false, nMsg = 0;
+const enAttente = new Map();
+const horsService = (texte) => Object.assign(new Error(texte || "fil de calcul indisponible"), { name: "FilIndisponible" });
+function abandonnerFil(definitif) {
+  try { travailleur?.terminate(); } catch { /* rien */ }
+  travailleur = null; pretFil = null;
+  if (definitif) travailHS = true;
+  for (const p of enAttente.values()) p.ko(horsService());
+  enAttente.clear();
+}
+function fil() {
+  if (travailleur || travailHS) return travailleur ? pretFil : null;
+  try {
+    const t = new Worker(new URL("./analyse-travail.js", import.meta.url), { type: "module" });
+    travailleur = t;
+    pretFil = new Promise((ok, ko) => {
+      const limite = setTimeout(() => { ko(horsService("fil de calcul trop lent à démarrer")); abandonnerFil(true); }, 15000);
+      t.onmessage = ({ data }) => {
+        if (data.type === "pret") { clearTimeout(limite); ok(t); return; }
+        const p = enAttente.get(data.id);
+        if (!p) return;
+        enAttente.delete(data.id);
+        clearTimeout(p.limite);
+        data.ok ? p.ok(data) : p.ko(Object.assign(new Error(data.message), { name: data.nom || "Error" }));
+      };
+      t.onerror = (e) => {   // module introuvable ou erreur de chargement : retour au calcul sur ce fil
+        console.warn("fil de calcul indisponible", e.message);
+        clearTimeout(limite); ko(horsService()); abandonnerFil(true);
+      };
+      t.onmessageerror = () => abandonnerFil(false);
+    });
+    pretFil.catch(() => {});
+  } catch (e) { console.warn("fil de calcul refusé", e); travailHS = true; travailleur = null; return null; }
+  return pretFil;
+}
+async function travail(message, transfert = []) {
+  const attendu = fil();
+  if (!attendu) throw horsService();
+  const t = await attendu;   // rejette (FilIndisponible) si le fil n'a pas pu se charger : rien n'a été transféré
+  const id = ++nMsg;
+  return new Promise((ok, ko) => {
+    const limite = setTimeout(() => { if (enAttente.has(id)) abandonnerFil(false); }, 60000);
+    enAttente.set(id, { ok, ko, limite });
+    t.postMessage({ ...message, id }, transfert);
+  });
+}
+const filIndisponible = (e) => e?.name === "FilIndisponible";
+
 // ------------------------------------------------------------------ fichiers volumineux, gardés sur l'appareil
 // Cache « pf-donnees-v1 », clé = chemin + version (eTag du fichier dans OneDrive, ou date de la base pour les
 // empreintes) : un fichier remplacé dans OneDrive est repris. Écrit en flux (pas de double copie en mémoire), taille
@@ -62,10 +115,15 @@ export async function preparer(progres = () => {}) {
   yunet = await ort.InferenceSession.create(y, { executionProviders: ["wasm"] });
   const a = await fichierGarde("modeles/w600k_r50.onnx", (r, t) => progres(`Modèle de reconnaissance : ${Math.round((100 * r) / t)} %`));
   arcface = await ort.InferenceSession.create(a, { executionProviders: ["wasm"] });
-  // empreintes liées à la version de la base : une nouvelle base (nouvel export) les fait retélécharger
+  await preparerReferences(progres);
+  progres("");
+}
+// Références (visages nommés) : empreintes liées à la version de la base (un nouvel export les fait retélécharger),
+// confiées au fil de calcul. Refaites seules si le fil s'arrête en cours de route (les modèles restent chargés).
+async function preparerReferences(progres = () => {}) {
   const e = await fichierGarde(`base/${etat.version}/empreintes.f16`, (r, t) => progres(`Visages connus : ${Math.round((100 * r) / t)} %`), etat.cree);
   construireReferences(depuisFloat16(e));
-  progres("");
+  await confierReferences();
 }
 
 async function executer(nom, tenseur, forme) {
@@ -92,7 +150,43 @@ function construireReferences(emb) {
   lignes.forEach((k, i) => R.set(emb.subarray(k * 512, k * 512 + 512), i * 512));
   const nais = {};
   for (const [n, [tot, prob]] of Object.entries(etat.naissances || {})) nais[n] = [enAnnees(tot), enAnnees(prob)];
-  refs = { R, noms, proprio: Int32Array.from(proprio), annees: Float64Array.from(annees), n: lignes.length, nais };
+  refs = { R, noms, proprio: Int32Array.from(proprio), annees: Float64Array.from(annees), n: lignes.length, nais, top: seuils.top || 3 };
+}
+// Références confiées au fil de calcul (transférées : le fil principal ne garde plus les ≈ 35 Mo) ; sinon gardées ici.
+async function confierReferences() {
+  try {
+    const { R, proprio, annees } = refs;
+    await travail({ type: "refs", refs }, [R.buffer, proprio.buffer, annees.buffer]);
+    refs = { noms: refs.noms, dansLeFil: true };
+  } catch (e) {
+    if (!filIndisponible(e)) throw e;
+    // fil absent avant le transfert : les références restent utilisables ici ; fil perdu APRÈS le transfert (tableaux
+    // vidés) : elles seront refaites depuis le cache à la photo suivante
+    if (refs.R && refs.R.byteLength === 0) {
+      refs = null;
+      throw Object.assign(new Error("calcul interrompu, reprise à la photo suivante"), { name: "AbortError" });
+    }
+  }
+}
+async function classerQuelquePart(e, annee) {
+  if (!refs.dansLeFil) return classer(e, annee);
+  try { return (await travail({ type: "classer", e, annee })).classement; }
+  catch (err) {
+    if (!filIndisponible(err)) throw err;
+    // le fil s'est arrêté avec les références : elles seront refaites (depuis le cache de l'appareil) à la photo
+    // suivante ; les modèles restent chargés ; rien de compté contre cette photo (traitée comme une coupure)
+    refs = null;
+    throw Object.assign(new Error("calcul interrompu, reprise à la photo suivante"), { name: "AbortError" });
+  }
+}
+async function imageReduite(blob) {
+  if (!travailHS) {
+    try {
+      const r = await travail({ type: "image", blob });
+      return { data: new Uint8ClampedArray(r.octets), width: r.largeur, height: r.hauteur };
+    } catch (e) { if (!filIndisponible(e)) throw e; }
+  }
+  return miniature640(await V.pixels(blob));
 }
 
 // Score de chaque personne pour une empreinte (même règle que serveur.classer, top = 3).
@@ -150,19 +244,23 @@ function enBase64(f32) {
 export async function analyser(p) {
   const url = await mini.adresse(p.id, "c1600x1600");
   if (!url) throw new Error("pas de miniature");
+  if (!refs) await preparerReferences();   // fil de calcul perdu à la photo précédente
   const blob = await (await fetch(url)).blob();
-  const img = miniature640(await V.pixels(blob));
+  const img = await imageReduite(blob);   // décodage et réduction dans le fil de calcul
   const W = img.width, H = img.height;
   const visages = await V.reconnaitre(img, executer);
   const annee = enAnnees(p.dt);
-  const res = visages.map((v) => ({
-    b: [v.x / W, v.y / H, v.w / W, v.h / H].map((x) => Math.round(x * 1e4) / 1e4),
-    r: v.reperes.flat().map((x, k) => Math.round((x / (k % 2 ? H : W)) * 1e4) / 1e4),
-    s: Math.round(v.score * 1000) / 1000,
-    e: enBase64(v.empreinte),
-    taille: Math.min(v.w, v.h),
-    ...decider(classer(v.empreinte, annee), Math.min(v.w, v.h)),
-  }));
+  const res = [];
+  for (const v of visages) {
+    res.push({
+      b: [v.x / W, v.y / H, v.w / W, v.h / H].map((x) => Math.round(x * 1e4) / 1e4),
+      r: v.reperes.flat().map((x, k) => Math.round((x / (k % 2 ? H : W)) * 1e4) / 1e4),
+      s: Math.round(v.score * 1000) / 1000,
+      e: enBase64(v.empreinte),
+      taille: Math.min(v.w, v.h),
+      ...decider(await classerQuelquePart(v.empreinte, annee), Math.min(v.w, v.h)),
+    });
+  }
   // une personne n'apparaît qu'une fois par photo : si deux visages reçoivent le même nom « sûr », seul le plus
   // ressemblant le garde ; l'autre est à confirmer (ou laissé de côté s'il est trop petit pour la file)
   const parNom = new Map();

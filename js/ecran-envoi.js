@@ -262,21 +262,23 @@ async function preparerLot() {
   const info = $("#envoi-lot-info");
   $("#btn-preparer-lot").disabled = true;
   $("#btn-envoyer-lot").disabled = $("#btn-telecharger-lot").disabled = true;
-  const fichiers = [], echecs = [];
+  const fichiers = [], echecs = [], ids = [];   // ids : photos réellement préparées (journal d'activité)
   for (const [k, p] of gardees.entries()) {
     info.textContent = `Préparation ${k + 1} / ${gardees.length}…`;
     try {
       // taille réduite : l'image est réencodée de toute façon, la miniature OneDrive de 2 048 px suffit
       const s = await E.source(p, { reduite: taille !== "origine" });
       if (mon !== lot.jeton) return;
-      if (p.ty === "v") { fichiers.push(new File([s.blob], p.nom, { type: s.blob.type || "video/mp4" })); continue; }
+      if (p.ty === "v") { fichiers.push(new File([s.blob], p.nom, { type: s.blob.type || "video/mp4" })); ids.push(p.id); continue; }
       const b = await createImageBitmap(s.blob, { imageOrientation: "from-image" });
       fichiers.push(await E.preparer(s, b, { ...E.etatInitial(), taille, sansGps }, p.nom, `photo-${String(k + 1).padStart(2, "0")}.jpg`));
+      ids.push(p.id);
       b.close();
     } catch (e) { echecs.push(p.nom); console.warn(e); }
     if (mon !== lot.jeton) return;
   }
   lot.fichiers = fichiers;
+  lot.ids = ids;
   if (ESSAI) window.__envoiLot = fichiers;
   const total = fichiers.reduce((s, f) => s + f.size, 0);
   info.textContent = `Prêt : ${fichiers.length} ${fichiers.length > 1 ? "fichiers" : "fichier"}, ${(total / 1e6).toFixed(1)} Mo`
@@ -306,7 +308,7 @@ export function installer({ retour, sessionAvantAction }) {
       if (r !== "annule") {
         const { taille, sansGps } = choixLot();
         noter("envoi", `${lot.fichiers.length} fichier${lot.fichiers.length > 1 ? "s" : ""} ${r === "partage" ? "partagé(s)" : "téléchargé(s)"} (taille ${taille}, ${sansGps ? "sans GPS" : "avec informations d'origine"})`,
-          { photos: lot.photos.map((p) => p.id) });
+          { photos: lot.ids || [] });
       }
     } catch (e) { $("#envoi-lot-info").textContent = "Envoi impossible : " + enClair(e) + "."; }
   });

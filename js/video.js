@@ -87,7 +87,11 @@ export const coupable = (p) => p.ty === "v" && /\.(mp4|m4v|mov|3gp)$/i.test(p.no
 // données mobiles) ; « Arrêter » interrompt lecture et envoi ; l'écran reste allumé pendant l'opération (audit I6).
 let arret = null;
 async function creer() {
-  if (enCours) { if (arret && await confirmer({ titre: "Arrêter la coupe ?", bouton: "Arrêter", texte: "La copie en cours n'est pas créée. L'originale ne change pas." })) arret.abort(); return; }
+  if (enCours) {
+    const a = arret;   // la coupe peut se terminer pendant la confirmation : on garde la commande de cet envoi-là
+    if (a && await confirmer({ titre: "Arrêter la coupe ?", bouton: "Arrêter", texte: "La copie en cours n'est pas créée. L'originale ne change pas." })) a.abort();
+    return;
+  }
   if (!courante || !info) return;
   const p = courante, it = info, a = tDeb(), b = tFin();
   if (b - a < 0.5) { message("Choisissez un passage d'au moins une demi-seconde."); return; }

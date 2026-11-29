@@ -831,22 +831,24 @@ function majBandeau() {
     return el("button", { class: "puce-filtre bascule" + (allumee ? " allumee" : " eteinte"), "aria-pressed": String(allumee),
       title: (allumee ? "Montrées. Toucher pour retirer : " : "Retirées. Toucher pour montrer : ") + descriptionCategorie(k),
       // état relu au moment du toucher (jamais celui de l'affichage) : deux touchers rapides ne dédoublent rien
-      onclick: () => { const on = !c.exclus.includes(k); c.exclus = on ? [...c.exclus, k] : c.exclus.filter((s) => s !== k); rafraichir(); } }, libelleCategorie(k));
+      onclick: () => { const on = !c.exclus.includes(k); c.exclus = on ? [...c.exclus, k] : c.exclus.filter((s) => s !== k); rafraichir(); } },
+      // écran étroit : « Admin. » (le bandeau, avec « Captures », doit tenir sur deux lignes)
+      k === "admin" ? [el("span", { class: "long" }, libelleCategorie(k)), el("span", { class: "court" }, "Admin.")] : libelleCategorie(k));
   };
   $("#bandeau").replaceChildren(
     selecteur("Année", valAnnee, optAnnees, (v) => {
       if (v === "perso") return;
       c.debut = v ? v + "-01" : ""; c.fin = v ? v + "-12" : ""; rafraichir();
     }),
-    ...categories(R).map(bascule),
     // taille des vignettes : réglage d'affichage, pas un filtre ; un bouton compact (le bandeau doit tenir sur deux
-    // lignes au téléphone) qui passe de petites à moyennes à grandes
+    // lignes au téléphone) qui passe de petites à moyennes à grandes ; placé après l'année pour équilibrer les lignes
     el("button", { class: "puce-filtre reglage taille-vignettes", title: `Vignettes ${TAILLES[taille].libelle.toLowerCase()} : toucher pour changer`,
       "aria-label": `Taille des vignettes : ${TAILLES[taille].libelle.toLowerCase()}. Toucher pour changer.`,
       onclick: () => {
         const cles = Object.keys(TAILLES), t = cles[(cles.indexOf(taille) + 1) % cles.length];
         changerTaille(t); majBandeau(); message(`Vignettes ${TAILLES[t].libelle.toLowerCase()}.`, null, null, 2000);
       } }, iconeTaille(taille)),
+    ...categories(R).map(bascule),
   );
 }
 // petite grille de 2, 3 ou 4 cases de côté selon la taille des vignettes
@@ -899,14 +901,15 @@ function majResume() {
 // libellés des catégories du bandeau (court : sur la puce ; dans le résumé : en toutes lettres)
 function libelleCategorie(k, resume = false) {
   if (k.startsWith("tel:")) return resume ? "téléphone " + de(k.slice(4)) : "Tél. " + k.slice(4);
-  const L = { wa: "WhatsApp", admin: resume ? "administratif" : "Administratif", autres: resume ? "autres" : "Autres" };
+  const L = { wa: "WhatsApp", admin: resume ? "administratif" : "Administratif", captures: resume ? "captures d'écran" : "Captures", autres: resume ? "autres" : "Autres" };
   return L[k] || k;
 }
 function descriptionCategorie(k) {
   if (k.startsWith("tel:")) return "photos prises avec le téléphone " + de(k.slice(4)) + ".";
   if (k === "wa") return "photos reçues ou envoyées par WhatsApp.";
-  if (k === "admin") return etat.docs.size ? "documents, papiers et captures d'écran."
-    : "captures d'écran (le classement des documents n'est pas encore disponible).";
+  if (k === "admin") return etat.docs.size ? "documents et papiers photographiés (les captures d'écran ont leur propre puce)."
+    : "documents (classement pas encore disponible).";
+  if (k === "captures") return "captures d'écran (reconnues par le classement du PC, ou par leur nom de fichier).";
   return "photos qui ne relèvent d'aucune autre puce (autres appareils, appareils photo, scans…).";
 }
 
@@ -992,7 +995,7 @@ function ouvrirFiltres() {
   ajoutNom.addEventListener("input", (e) => { if (e.inputType === "insertReplacementText" || !e.inputType) { if (comptes.some(([n]) => n === ajoutNom.value)) ajouter(); } });
   ajoutNom.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); ajouter(); } });
   $("#contenu-filtres").replaceChildren(
-    el("p", { class: "petit" }, "Chaque choix s'applique tout de suite. L'année, les téléphones, WhatsApp, l'administratif, les autres photos "
+    el("p", { class: "petit" }, "Chaque choix s'applique tout de suite. L'année, les téléphones, WhatsApp, l'administratif, les captures d'écran, les autres photos "
       + "et la taille des vignettes sont dans le bandeau, sous la recherche : une puce allumée montre ses photos, éteinte les retire."),
     groupe("Personnes",
       el("div", { class: "noms-filtre" }, ...(c.noms.length ? c.noms.map((n) => el("span", { class: "puce" }, n,

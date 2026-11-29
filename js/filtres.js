@@ -13,7 +13,9 @@ export const criteresVides = () => ({
   noms: [], modeNoms: "et", debut: "", fin: "", exclus: [], ac: false, evenement: "", lieu: "", zone: null,
   visages: "tout", type: "tout", auto: "sur", quarantaine: false,
 });
-export const categories = (R) => [...Object.keys(R.telephones || {}).map((qui) => "tel:" + qui), "wa", "admin", "autres"];
+// « admin » = documents et papiers photographiés ; « captures » = captures d'écran (filtre séparé, demande du
+// 2026-11-29) : classement du PC (documents.json.gz), ou nom de fichier de capture pour les photos récentes.
+export const categories = (R) => [...Object.keys(R.telephones || {}).map((qui) => "tel:" + qui), "wa", "admin", "captures", "autres"];
 
 // Photos « administratives » (documents, papiers, captures d'écran) : classement calculé sur le PC pour les photos
 // du catalogue (fichier documents.json.gz) ; pour les nouvelles photos, seulement les captures d'écran nommées comme telles.
@@ -80,7 +82,7 @@ export function deriver() {
       pays.set(L.pays, (pays.get(L.pays) || 0) + 1);
     }
     const admin = etat.docs.get(p.id) || (RE_CAPTURE.test(p.nom) ? "capture" : "");
-    const cats = [tel && "tel:" + tel, wa && "wa", admin && "admin"].filter(Boolean);
+    const cats = [tel && "tel:" + tel, wa && "wa", admin === "document" && "admin", admin === "capture" && "captures"].filter(Boolean);
     if (!cats.length) cats.push("autres");
     props.set(p.id, { chemin, nomsF, nomsSur, nomsProb, tel, ac, acManuel, ev, wa, admin, cats, lieu, pays: L ? L.pays : "", lieuInfo: L, nVis: vis.length });
     if (!p.q) {

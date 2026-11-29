@@ -2,30 +2,44 @@
 // d'application OneDrive, pour qu'on puisse le relire sur le PC (scripts/activite.py) : ouverture, nouvelle version du
 // code, synchronisation, analyse des visages, noms donnés, suppressions et restaurations, envois, albums, coupes de
 // vidéos, idées, réglages, erreurs notables.
-//  - Un fichier par appareil et par mois : activite/<AAAA-MM>/<appareil>.jsonl (une ligne JSON par action). Chaque
+//  - Un fichier par appareil et par jour : activite/<AAAA-MM>/<appareil>-<AAAA-MM-JJ>.jsonl (une ligne JSON par action). Chaque
 //    appareil n'écrit que le sien (pas de conflit) ; deux onglets du même appareil : relecture et fusion (eTag, 412).
 //  - Une ligne : { n (numéro unique), date, appareil (nom lisible), type, resume, version (du code), photos? (identifiants
 //    OneDrive, 50 au plus) }. Jamais de contenu de photo.
 //  - Les lignes attendent sur l'appareil (localStorage) jusqu'à leur écriture : rien n'est perdu hors ligne. Écriture
 //    groupée, 20 s après la dernière action, et au passage en arrière-plan.
 import { ecrireFichierAppli, lireFichierAppli } from "./graph.js";
+import { sessionPrete } from "./auth.js";
 import { appareil, nomAppareil } from "./outils.js";
 
 // Version du code, notée sur chaque ligne : à changer en même temps que VERSION dans sw.js.
-export const VERSION_APPLI = "2026-11-29d";
+export const VERSION_APPLI = "2026-11-29e";
 const ID = appareil();
 const CLE = "pf.activite";
-const fichier = (mois) => `activite/${mois}/${ID}.jsonl`;
+// un fichier par appareil et par JOUR, rangé dans le dossier du mois (audit M4 : un fichier du mois entier, réécrit à
+// chaque envoi, grossissait tout le mois) ; « jour » = AAAA-MM-JJ
+const fichier = (jour) => `activite/${jour.slice(0, 7)}/${ID}-${jour}.jsonl`;
 let attente = (() => { try { return JSON.parse(localStorage.getItem(CLE)) || []; } catch { return []; } })();
 let arrete = false, minuterie = null, envoi = null, derniere = null;
 const enLigne = {};   // mois -> { lignes: Map(n -> ligne), eTag }
 
+// Copie sur l'appareil, plafonnée à ≈ 500 Ko (le stockage local, ≈ 5 Mo, est partagé avec la connexion ; audit M3) :
+// au-delà, on retire d'abord les listes de photos des lignes les plus anciennes, puis les lignes les plus anciennes.
+const PLAFOND = 500 * 1024;
 function garder() {
   try {
     // fusion avec ce qu'un autre onglet aurait noté entre-temps
     const vus = new Set(attente.map((l) => l.n));
     for (const l of JSON.parse(localStorage.getItem(CLE) || "[]")) if (!vus.has(l.n) && !envoyees.has(l.n)) attente.push(l);
-    localStorage.setItem(CLE, JSON.stringify(attente.slice(-2000)));
+    attente.sort((a, b) => a.date.localeCompare(b.date));
+    let texte = JSON.stringify(attente);
+    for (let i = 0; texte.length > PLAFOND && i < attente.length; i++) {
+      if (attente[i].photos) { attente[i] = { ...attente[i], photosTotal: attente[i].photosTotal || attente[i].photos.length }; delete attente[i].photos; }
+      if (i % 50 === 49) texte = JSON.stringify(attente);
+    }
+    texte = JSON.stringify(attente);
+    while (texte.length > PLAFOND && attente.length > 1) { attente.splice(0, Math.ceil(attente.length / 10)); texte = JSON.stringify(attente); }
+    localStorage.setItem(CLE, texte);
   } catch { /* stockage indisponible : les lignes restent en mémoire */ }
 }
 const envoyees = new Set();
@@ -33,22 +47,26 @@ const envoyees = new Set();
 export function noter(type, resume, { photos } = {}) {
   if (arrete) return;
   resume = String(resume || "").slice(0, 400);
-  // même action répétée dans les 10 minutes (erreur réseau en boucle…) : notée une fois
+  // seule une même erreur répétée dans les 10 minutes (réseau en boucle…) est notée une fois ; les actions, même
+  // identiques (vingt visages confirmés du même nom), sont toutes notées (audit I1, livraison I)
   const t = Date.now();
-  if (derniere && derniere.type === type && derniere.resume === resume && t - derniere.t < 600000) return;
-  derniere = { type, resume, t };
+  if (type === "erreur") {
+    if (derniere && derniere.resume === resume && t - derniere.t < 600000) return;
+    derniere = { resume, t };
+  }
   const l = { n: t.toString(36) + "-" + Math.random().toString(36).slice(2, 7), date: new Date(t).toISOString(), appareil: nomAppareil(), type, resume, version: VERSION_APPLI };
   if (photos?.length) l.photos = photos.slice(0, 50);
   if (photos?.length > 50) l.photosTotal = photos.length;
   attente.push(l);
   garder();
   clearTimeout(minuterie);
-  minuterie = setTimeout(() => envoyer().catch(() => {}), 20000);
+  // en données mobiles, écritures plus espacées (2 min) ; sinon 20 s après la dernière action
+  minuterie = setTimeout(() => envoyer().catch(() => {}), navigator.connection?.type === "cellular" ? 120000 : 20000);
 }
 
-async function lireMois(mois) {
+async function lireJour(jour) {
   try {
-    const { reponse, eTag } = await lireFichierAppli(fichier(mois));
+    const { reponse, eTag } = await lireFichierAppli(fichier(jour));
     const lignes = new Map();
     for (const t of (await reponse.text()).split("\n")) {
       if (!t.trim()) continue;
@@ -61,7 +79,7 @@ async function lireMois(mois) {
   }
 }
 
-// Écrit les lignes en attente (mois par mois). Une seule écriture à la fois ; un échec les garde pour plus tard.
+// Écrit les lignes en attente (jour par jour). Une seule écriture à la fois ; un échec les garde pour plus tard.
 export function envoyer() {
   if (arrete && !attente.length) return Promise.resolve();
   if (envoi) return envoi;
@@ -69,21 +87,22 @@ export function envoyer() {
     try {
       while (attente.length) {
         const lot = attente.slice();
-        const parMois = new Map();
-        for (const l of lot) { const m = l.date.slice(0, 7); if (!parMois.has(m)) parMois.set(m, []); parMois.get(m).push(l); }
-        for (const [mois, lignes] of parMois) {
+        const parJour = new Map();
+        for (const l of lot) { const j = l.date.slice(0, 10); if (!parJour.has(j)) parJour.set(j, []); parJour.get(j).push(l); }
+        for (const [jour, lignes] of parJour) {
           for (let essai = 0; ; essai++) {
-            const f = enLigne[mois] ||= await lireMois(mois);
+            const f = enLigne[jour] ||= await lireJour(jour);
             for (const l of lignes) f.lignes.set(l.n, l);
             const texte = [...f.lignes.values()].sort((a, b) => a.date.localeCompare(b.date)).map((l) => JSON.stringify(l)).join("\n") + "\n";
             try {
-              f.eTag = (await ecrireFichierAppli(fichier(mois), texte, f.eTag, { creation: !f.eTag })).eTag || null;
+              f.eTag = (await ecrireFichierAppli(fichier(jour), texte, f.eTag, { creation: !f.eTag })).eTag || null;
               break;
             } catch (e) {
               if ((e.status !== 412 && e.status !== 409) || essai >= 2) throw e;
-              delete enLigne[mois];   // écrit par un autre onglet de cet appareil : relire, fusionner, réécrire
+              delete enLigne[jour];   // écrit par un autre onglet de cet appareil : relire, fusionner, réécrire
             }
           }
+          for (const k of Object.keys(enLigne)) if (k < jour) delete enLigne[k];   // jours passés : plus gardés en mémoire
           for (const l of lignes) envoyees.add(l.n);
         }
         attente = attente.filter((l) => !envoyees.has(l.n));
@@ -95,12 +114,17 @@ export function envoyer() {
 }
 
 // État (vérifications sur le banc d'essai, et pour un affichage éventuel).
-export const etatActivite = () => ({ attente: attente.length, envoiEnCours: !!envoi, arrete, mois: Object.keys(enLigne) });
+export const etatActivite = () => ({ attente: attente.length, envoiEnCours: !!envoi, arrete, jours: Object.keys(enLigne) });
 
-// Déconnexion : dernière écriture, puis plus rien.
+// Déconnexion : dernière écriture si la session est valable, 4 s au plus (audit I2 : hors ligne ou session expirée,
+// la déconnexion ne doit ni traîner ni repartir vers la page de connexion) ; puis plus rien.
 export async function arreter() {
   clearTimeout(minuterie);
-  try { await envoyer(); } catch { /* tant pis : la déconnexion efface l'appareil */ }
+  try {
+    const delai = new Promise((ok) => setTimeout(ok, 4000));
+    const derniere = (async () => { if (navigator.onLine && await sessionPrete()) await envoyer(); })();
+    await Promise.race([derniere.catch(() => {}), delai]);
+  } catch { /* tant pis : la déconnexion efface l'appareil */ }
   arrete = true;
 }
 
