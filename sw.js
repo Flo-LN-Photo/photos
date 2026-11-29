@@ -5,10 +5,10 @@
 //    absent ou trop lent, 3 s), tous ses fichiers viennent du même cache ; sinon tous du réseau.
 //  - Une nouvelle version s'installe en arrière-plan puis attend : l'application propose « Mettre à jour », qui
 //    l'active et recharge la page (jamais de changement de version au milieu d'un chargement).
-const VERSION = "pf-2026-11-29q";   // même date-lettre que VERSION_APPLI dans js/activite.js
+const VERSION = "pf-2026-11-29r";   // même date-lettre que VERSION_APPLI dans js/activite.js
 const RESSOURCES = "pf-ressources-v1";   // onnxruntime (15 Mo) : hors version, gardé d'une mise à jour à l'autre
 const FICHIERS = ["./", "index.html", "styles.css", "manifest.webmanifest", "icones/icone.svg", "icones/icone-192.png", "icones/icone-512.png",
-  "js/app.js", "js/noms.js", "js/ecran-personne.js", "js/auth.js", "js/config.js", "js/graph.js", "js/donnees.js", "js/filtres.js", "js/miniatures.js", "js/stockage.js",
+  "js/app.js", "js/noms.js", "js/ecran-personne.js", "js/propositions.js", "js/auth.js", "js/config.js", "js/graph.js", "js/donnees.js", "js/filtres.js", "js/miniatures.js", "js/stockage.js",
   "js/lieux.js", "js/envoi.js", "js/ecran-envoi.js", "js/suppression.js", "js/journal.js", "js/reconnaissance.js",
   "js/ecran-confirmer.js", "js/reduction.js", "js/visages.js", "js/carte.js", "lieux/villes.json.gz",
   "js/outils.js", "js/idees.js", "js/ecran-albums.js", "js/video.js", "js/mp4.js", "js/ecran-nommer.js", "js/zoom.js", "js/activite.js", "js/analyse-travail.js", "js/prechargement.js", "js/plage.js", "js/papiers.js", "js/musique.js",
