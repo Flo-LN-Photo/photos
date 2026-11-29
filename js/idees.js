@@ -17,7 +17,16 @@ export function installer(o) { ({ message, messageErreur, retour } = o); }
 
 function vide() { return { version: 1, appareil: ID, libelle: nomAppareil(), idees: {}, etats: {} }; }
 function lireLocal() { try { return JSON.parse(localStorage.getItem(CLE_LOCALE)) || vide(); } catch { return vide(); } }
-function garderLocal() { try { localStorage.setItem(CLE_LOCALE, JSON.stringify(mien)); } catch { /* stockage plein : OneDrive reste la référence */ } }
+// copie sur l'appareil : relue et fusionnée avant chaque écriture (deux onglets ne s'effacent pas l'un l'autre, audit M3)
+function garderLocal() {
+  try {
+    const autre = JSON.parse(localStorage.getItem(CLE_LOCALE) || "null");
+    if (autre) fusionnerDans(mien, autre);
+    localStorage.setItem(CLE_LOCALE, JSON.stringify(mien));
+  } catch { /* stockage plein : OneDrive reste la référence */ }
+}
+// Idée notée hors ligne : renvoyée au démarrage, au retour du réseau et au retour au premier plan (audit I7).
+export function reprendre() { if (enAttente()) enregistrer().then(() => { if (ouvert()) afficher(); }).catch(() => {}); }
 // changement pas encore écrit dans OneDrive (noté sur l'appareil, effacé après une écriture réussie)
 const enAttente = () => { try { return localStorage.getItem(CLE_LOCALE + ".attente") === "1"; } catch { return false; } };
 function marquerAttente(oui) { try { oui ? localStorage.setItem(CLE_LOCALE + ".attente", "1") : localStorage.removeItem(CLE_LOCALE + ".attente"); } catch { /* rien */ } }

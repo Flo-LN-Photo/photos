@@ -8,8 +8,8 @@ import * as mini from "./miniatures.js";
 import { lecteur, preparerCoupe } from "./mp4.js";
 import { $, nf } from "./outils.js";
 
-let message = () => {}, messageErreur = (e) => String(e), confirmer = async () => false, synchroniser = () => {};
-export function installer(o) { ({ message, messageErreur, confirmer, synchroniser } = o); }
+let message = () => {}, messageErreur = (e) => String(e), confirmer = async () => false, synchroniser = () => {}, sessionPrete = async () => true;
+export function installer(o) { ({ message, messageErreur, confirmer, synchroniser, sessionPrete } = o); }
 
 const v = $("#vis-video");
 let courante = null, info = null, enCours = false;
@@ -22,6 +22,20 @@ export async function lire(p, img) {
     if (courante !== p) return;
     info = it;
     if (poster) v.poster = poster; else v.removeAttribute("poster");
+    // erreur de lecture (audit M11) : adresse expirée (plus d'une heure de pause) → redemandée une fois, à la même
+    // position ; format que ce navigateur ne lit pas → retour à l'image et « Lire dans OneDrive »
+    let reessaye = false;
+    v.onerror = async () => {
+      if (courante !== p) return;
+      if (!reessaye) {
+        reessaye = true;
+        const t = v.currentTime;
+        try { const n = await adresseFichier(p.id); if (courante !== p) return; info = n; v.src = n["@microsoft.graph.downloadUrl"]; v.currentTime = t; return; }
+        catch { /* message ci-dessous */ }
+      }
+      v.hidden = true; img.hidden = false;
+      message("Cette vidéo ne peut pas être lue ici (format non pris en charge par ce navigateur ?) : touchez « Lire dans OneDrive ».", null, null, 10000);
+    };
     v.src = it["@microsoft.graph.downloadUrl"];
     v.hidden = false;
     img.hidden = true;
@@ -31,6 +45,7 @@ export async function lire(p, img) {
 }
 export function arreter() {
   courante = null;
+  v.onerror = null;
   if (!v.hidden || v.getAttribute("src")) { v.pause(); v.removeAttribute("src"); v.load(); }
   v.hidden = true;
 }
@@ -64,21 +79,30 @@ $("#coupe-ici-fin").addEventListener("click", () => { if (duree()) { fin.value =
 $("#coupe-annuler").addEventListener("click", fermerCoupe);
 $("#coupe-creer").addEventListener("click", creer);
 
+// Formats coupables (conteneurs MP4 / QuickTime) : le bouton n'est proposé que pour eux (audit M10).
+export const coupable = (p) => p.ty === "v" && /\.(mp4|m4v|mov|3gp)$/i.test(p.nom);
+
+// Coupe : la table de la vidéo est lue d'abord, pour annoncer la taille de la copie avant de confirmer (et prévenir en
+// données mobiles) ; « Arrêter » interrompt lecture et envoi ; l'écran reste allumé pendant l'opération (audit I6).
+let arret = null;
 async function creer() {
-  if (enCours || !courante || !info) return;
+  if (enCours) { if (arret && await confirmer({ titre: "Arrêter la coupe ?", bouton: "Arrêter", texte: "La copie en cours n'est pas créée. L'originale ne change pas." })) arret.abort(); return; }
+  if (!courante || !info) return;
   const p = courante, it = info, a = tDeb(), b = tFin();
   if (b - a < 0.5) { message("Choisissez un passage d'au moins une demi-seconde."); return; }
-  if (!(await confirmer({ titre: "Créer la copie coupée ?", bouton: "Créer la copie", danger: false,
-    texte: `Extrait de ${fmt(a)} à ${fmt(b)}. Une nouvelle vidéo est enregistrée à côté de « ${p.nom} » dans OneDrive ; l'originale ne change pas.` }))) return;
+  if (!(await sessionPrete())) return;
   enCours = true;
+  arret = new AbortController();
   v.pause();   // la lecture et la coupe se partageraient la connexion
   const bouton = $("#coupe-creer");
-  bouton.disabled = true;
+  bouton.textContent = "Arrêter";
   const etat = (t) => { $("#coupe-info").textContent = t; };
+  let verrou = null;
+  try { verrou = await navigator.wakeLock?.request("screen"); } catch { /* le navigateur refuse : tant pis */ }
   try {
     etat("Lecture de la table de la vidéo…");
     let adresse = it["@microsoft.graph.downloadUrl"];
-    const L = lecteur(adresse);
+    const L = lecteur(adresse, arret.signal);
     // l'adresse de téléchargement expire (environ 1 h) : redemandée une fois si OneDrive la refuse
     const lireSur = { lire: async (x, y) => {
       try { return await L.lire(x, y); }
@@ -89,17 +113,28 @@ async function creer() {
       }
     } };
     const c = await preparerCoupe(lireSur, it.size, a, b);
+    const mo = nf.format(Math.round(c.taille / 1e5) / 10);
+    const mobile = navigator.connection?.type === "cellular";
+    etat(`Copie prête à créer : ${mo} Mo.`);
+    if (!(await confirmer({ titre: "Créer la copie coupée ?", bouton: "Créer la copie", danger: false,
+      texte: `Extrait de ${fmt(c.debutReel)} à ${fmt(c.finReelle)} (${mo} Mo, téléchargés puis renvoyés par cet appareil). `
+        + `Une nouvelle vidéo est enregistrée à côté de « ${p.nom} » dans OneDrive ; l'originale ne change pas.`
+        + (mobile ? " Attention : connexion mobile, ces données comptent dans votre forfait." : "") }))) { etat("Coupe annulée."); return; }
     const ext = (p.nom.match(/\.[^.]+$/) || [".mp4"])[0];
     const mmss = (s) => `${Math.floor(s / 60)}m${String(Math.floor(s % 60)).padStart(2, "0")}`;   // « 0m05 »
     const nom = `${p.nom.replace(/\.[^.]+$/, "")} (extrait ${mmss(c.debutReel)}-${mmss(Math.ceil(c.finReelle))})${ext}`;
-    etat(`Création de la copie (${nf.format(Math.round(c.taille / 1e5) / 10)} Mo)…`);
+    etat(`Création de la copie (${mo} Mo)…`);
     const r = await envoyerParSession(`/me/drive/items/${it.parentReference.id}:/${encodeURIComponent(nom)}:`, { taille: c.taille, lire: c.lire },
-      { comportement: "rename", progres: (n, t) => etat(`Création de la copie : ${Math.round((100 * n) / t)} %…`) });
+      { comportement: "rename", signal: arret.signal, progres: (n, t) => etat(`Création de la copie : ${Math.round((100 * n) / t)} % — gardez l'application ouverte.`) });
     etat(`Copie créée : « ${r.name || nom} », à côté de l'originale.`);
     message(`Copie coupée créée dans OneDrive : « ${r.name || nom} ». Elle apparaît dans la grille après la synchronisation.`, null, null, 15000);
     synchroniser();
   } catch (e) {
     console.warn("coupe", e);
-    etat("Coupe impossible : " + messageErreur(e) + ".");
-  } finally { enCours = false; bouton.disabled = false; }
+    etat(arret.signal.aborted ? "Coupe arrêtée : aucune copie créée." : "Coupe impossible : " + messageErreur(e) + ".");
+  } finally {
+    enCours = false; arret = null;
+    bouton.textContent = "Créer la copie coupée";
+    verrou?.release?.().catch(() => {});
+  }
 }

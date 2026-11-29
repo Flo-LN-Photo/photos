@@ -115,11 +115,32 @@ function construire(brut) {
 // à rappeler après chaque reconstruction (journaux de reconnaissance des nouvelles photos)
 export const apresConstruction = [];
 
+// ------------------------------------------------------------------ copie locale (IndexedDB)
+// En deux parties (audit I11, 2026-11-29) : « base » (base, visages, dossiers, classement des documents : plusieurs
+// dizaines de Mo, écrite une fois par export) et « suivi » (changements reçus depuis, jeton delta, suppressions : petit,
+// réécrit à chaque synchronisation ou suppression). Le suivi porte la date de sa base : un suivi d'une autre base est ignoré.
+const SUIVI = ["ajouts", "supprimes", "dossiersMaj", "delta", "majLe"];
+async function lireCopie() {
+  const b = await cache.lire("base");
+  if (b) {
+    const s = await cache.lire("suivi");
+    const suivi = s && s.baseCree === b.base.cree ? s : { ajouts: {}, supprimes: [], dossiersMaj: {}, delta: b.base.delta, majLe: b.base.cree };
+    return { ...b, ...Object.fromEntries(SUIVI.map((k) => [k, suivi[k]])) };
+  }
+  const ancien = await cache.lire("brut");   // copie d'avant le 2026-11-29, en un seul bloc : séparée une fois
+  if (ancien) { await ecrireCopie(ancien, true); await cache.ecrire("brut", null); }
+  return ancien || null;
+}
+async function ecrireCopie(brut, aussiBase = false) {
+  if (aussiBase) await cache.ecrire("base", { base: brut.base, vis: brut.vis, dos: brut.dos, docs: brut.docs, docsCree: brut.docsCree });
+  await cache.ecrire("suivi", { baseCree: brut.base.cree, ...Object.fromEntries(SUIVI.map((k) => [k, brut[k]])) });
+}
+
 // ------------------------------------------------------------------ chargement
 export async function charger(progres = () => {}) {
   // liste des localités (fichier public de l'application, mis en cache) : en parallèle, facultative
   const lieux = chargerLieux().catch((e) => console.warn("noms de lieux indisponibles", e));
-  let brut = await cache.lire("brut");
+  let brut = await lireCopie();
   let actuelle = null;
   try { actuelle = (await lireJsonAppli("base/actuelle.json")).donnees; } catch (e) {
     // sans copie locale, impossible d'afficher quoi que ce soit ; avec une copie locale, on continue hors ligne
@@ -144,7 +165,7 @@ export async function charger(progres = () => {}) {
       progres("Téléchargement du classement des documents…");
       brut.docs = (await lireJsonAppli(`base/${brut.base.version}/documents.json.gz`, { gz: true })).donnees;
       brut.docsCree = actuelle.documents;
-      await cache.ecrire("brut", brut);
+      await ecrireCopie(brut, true);
     } catch (e) { console.warn("classement des documents indisponible", e); }
   }
   construire(brut);
@@ -166,7 +187,7 @@ export async function telechargerBase(version, progres = () => {}) {
   }
   const brut = { base, vis, dos, ajouts: {}, supprimes: [], dossiersMaj: {}, delta: base.delta, majLe: base.cree };
   progres("Enregistrement sur l'appareil…");
-  await cache.ecrire("brut", brut);
+  await ecrireCopie(brut, true);
   return brut;
 }
 
@@ -187,14 +208,14 @@ export async function chargerReglages() {
 export async function retirer(ids) {
   const b = etat._brut;
   b.supprimes = [...new Set([...b.supprimes, ...ids])];
-  await cache.ecrire("brut", b);
+  await ecrireCopie(b);
   construire(b);
 }
 export async function remettre(ids) {
   const b = etat._brut;
   const r = new Set(ids);
   b.supprimes = b.supprimes.filter((id) => !r.has(id));
-  await cache.ecrire("brut", b);
+  await ecrireCopie(b);
   construire(b);
 }
 
@@ -253,7 +274,7 @@ export async function synchroniser(progres = () => {}) {
   for (const id of retiresSup) final.delete(id);
   brut.supprimes = [...final];
   brut.majLe = new Date().toISOString().slice(0, 19);
-  await cache.ecrire("brut", brut);
+  await ecrireCopie(brut);
   construire(brut);
   return n;
 }

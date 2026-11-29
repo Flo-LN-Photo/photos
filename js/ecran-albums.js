@@ -40,7 +40,18 @@ function appliquer(d, op) {
   if (op.type === "renommer") a.nom = op.nom;
   if (op.type === "preparation") a.preparation = op.info;
 }
-function garderAttente() { try { localStorage.setItem(CLE_ATTENTE, JSON.stringify(attente)); } catch { /* rien */ } }
+// Opérations pas encore écrites, gardées sur l'appareil. La clé est relue et fusionnée avant chaque écriture : deux
+// onglets ne s'effacent pas leurs opérations (audit M3) ; chaque opération a un numéro unique (« n »).
+const ecrites = new Set();
+function garderAttente() {
+  try {
+    const vus = new Set(attente.map((o) => o.n));
+    for (const o of JSON.parse(localStorage.getItem(CLE_ATTENTE) || "[]")) {
+      if (o.n && !vus.has(o.n) && !ecrites.has(o.n)) { attente.push(o); appliquer(donnees, o); vus.add(o.n); }
+    }
+    localStorage.setItem(CLE_ATTENTE, JSON.stringify(attente));
+  } catch { /* rien */ }
+}
 
 export async function charger() {
   try {
@@ -48,11 +59,15 @@ export async function charger() {
     donnees = r.donnees?.albums ? r.donnees : { version: 1, albums: {} };
     eTag = r.eTag;
   } catch (e) { if (e.status !== 404) throw e; donnees = { version: 1, albums: {} }; eTag = null; }
+  attente = attente.filter((o) => o.n);   // opérations d'une version antérieure, sans numéro : abandonnées
   for (const op of attente) appliquer(donnees, op);
   charge = true;
   if (attente.length) ecrire().catch(() => {});
   if (estOuvert()) afficher();
 }
+// Retour au premier plan ou du réseau (audit M2) : albums relus (changements des autres appareils), opérations en
+// attente rejouées et réécrites. Rien pendant une écriture ou une préparation.
+export function rafraichir() { if (!ecriture && !prepaEnCours) charger().catch((e) => console.warn("albums", e)); }
 
 let ecriture = null, relance = false;
 function ecrire() {
@@ -73,7 +88,8 @@ function ecrire() {
           for (const op of attente) appliquer(donnees, op);
           eTag = (await ecrireFichierAppli(FICHIER, JSON.stringify(donnees), r.eTag)).eTag || null;
         }
-        attente = attente.filter((op) => !ops.includes(op));
+        for (const o of ops) ecrites.add(o.n);
+        attente = attente.filter((o) => !ecrites.has(o.n));
         garderAttente();
       } while (relance || attente.length);
     } finally { ecriture = null; }
@@ -81,12 +97,19 @@ function ecrire() {
   return ecriture;
 }
 function operation(op) {
+  if (op.type !== "creer" && !donnees.albums[op.id]) {   // supprimé sur un autre appareil (audit M2)
+    message("Cet album n'existe plus : il a été supprimé sur un autre appareil.");
+    if (estOuvert()) afficher();
+    return false;
+  }
   op.date = new Date().toISOString();
+  op.n = nouvelId();
   appliquer(donnees, op);
   attente.push(op);
   garderAttente();
   ecrire().catch((e) => { console.warn("albums", e); message(`Albums : changement gardé sur cet appareil, pas encore dans OneDrive (${messageErreur(e)}).`); });
   if (estOuvert()) afficher();
+  return true;
 }
 const nouvelId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const liste = () => Object.entries(donnees.albums).map(([id, a]) => ({ id, ...a })).sort((a, b) => (b.modifie || "").localeCompare(a.modifie || ""));
@@ -112,8 +135,8 @@ function dessinerChoix() {
   $("#choix-album-liste").replaceChildren(...albums.map((a) => {
     const dedans = n === 1 && a.photos.includes(choixIds[0]);
     return el("button", { class: dedans ? "dedans" : "", onclick: () => {
-      if (dedans) { operation({ type: "retirer", id: a.id, photos: choixIds }); message(`Retirée de « ${a.nom} ».`, null, null, 3000); }
-      else { operation({ type: "ajouter", id: a.id, photos: choixIds }); message(`${n > 1 ? nf.format(n) + " photos ajoutées" : "Ajoutée"} à « ${a.nom} ».`, null, null, 3000); }
+      if (dedans) { if (operation({ type: "retirer", id: a.id, photos: choixIds })) message(`Retirée de « ${a.nom} ».`, null, null, 3000); }
+      else if (operation({ type: "ajouter", id: a.id, photos: choixIds })) message(`${n > 1 ? nf.format(n) + " photos ajoutées" : "Ajoutée"} à « ${a.nom} ».`, null, null, 3000);
       retenir(a.id);
       fermerChoix(true);
     } }, el("span", {}, (dedans ? "✓ " : "") + a.nom), el("small", {}, pluriel(a.photos.length, "photo", "photos")));
@@ -135,19 +158,36 @@ $("#choix-album-creer").addEventListener("click", () => {
 $("#choix-album-nom").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#choix-album-creer").click(); });
 
 // ------------------------------------------------------------------ onglet Albums
-// entreeAlbum : un album ouvert occupe une entrée d'historique (le « retour » d'Android revient à la liste des albums)
-let ouvertId = null, reordonner = false, prepaOuverte = false, entreeAlbum = false;
+// Historique (audit I3) : ouvrir un album n'ajoute pas d'entrée. Le « retour » d'Android, quand l'onglet Albums montre
+// un album, le referme (fermerHaut rend « album » ; app.js remet alors l'entrée de l'onglet). Un album ouvert dans un
+// onglet quitté ne retient donc aucun retour.
+let ouvertId = null, reordonner = false, prepaOuverte = false;
 export function fermerHaut() {
-  if ($("#choix-album").open) { fermerChoix(false); return true; }
-  if (entreeAlbum) { entreeAlbum = false; ouvertId = null; reordonner = false; prepaOuverte = false; if (estOuvert()) afficher(); return true; }
+  if ($("#choix-album").open) { fermerChoix(false); return "choix"; }
+  if (ouvertId && estOuvert()) { fermerAlbum(); return "album"; }
   return false;
 }
+function fermerAlbum() { ouvertId = null; reordonner = false; prepaOuverte = false; if (estOuvert()) afficher(); }
 export function apresVisionneuse() { if (estOuvert()) afficher(); }
-function ouvrirAlbum(id) { ouvertId = id; reordonner = false; prepaOuverte = false; entreeAlbum = true; history.pushState("panneau", ""); afficher(); }
+function ouvrirAlbum(id) { if (!prepaEnCours) prepaTexte = ""; ouvertId = id; reordonner = false; prepaOuverte = false; afficher(); }
+// Visionneuse ouverte depuis un album : « Retirer de l'album » (audit I8 ; l'original reste dans OneDrive).
+export function retirerDeLAlbumOuvert(id) {
+  const a = ouvertId && donnees.albums[ouvertId];
+  if (!a || !a.photos.includes(id)) return false;
+  const avant = a.photos.slice(), albumId = ouvertId;
+  if (!operation({ type: "retirer", id: ouvertId, photos: [id] })) return false;
+  message(`Retirée de « ${a.nom} » (la photo reste dans OneDrive).`, "Annuler", () => {
+    if (operation({ type: "ajouter", id: albumId, photos: [id] })) operation({ type: "ordre", id: albumId, photos: avant });   // à sa place
+  }, 8000);
+  return true;
+}
+export const albumOuvert = () => (ouvertId && donnees.albums[ouvertId] ? donnees.albums[ouvertId].nom : null);
 
+// vignettes des albums : taille distincte de celles de la grille (que la grille retire de la file en défilant, audit M1)
+const TAILLE_VIGNETTE = "c320x320_crop";
 function vignette(p, cls, contenu = []) {
   const b = el("button", { class: cls + (p.ty === "v" ? " video" : ""), "aria-label": p.nom }, ...contenu);
-  mini.demander(p.id, (u) => { if (u) b.style.backgroundImage = `url("${u}")`; }, "c300x300_crop");
+  mini.demander(p.id, (u) => { if (u) b.style.backgroundImage = `url("${u}")`; }, TAILLE_VIGNETTE);
   return b;
 }
 
@@ -163,7 +203,7 @@ export function afficher() {
       el("div", { class: "albums" }, ...albums.map((a) => {
         const ph = presentes(a);
         const couv = el("span", { class: "couverture" });
-        if (ph[0]) mini.demander(ph[0].id, (u) => { if (u) couv.style.backgroundImage = `url("${u}")`; }, "c300x300_crop");
+        if (ph[0]) mini.demander(ph[0].id, (u) => { if (u) couv.style.backgroundImage = `url("${u}")`; }, TAILLE_VIGNETTE);
         return el("button", { class: "album-carte", onclick: () => ouvrirAlbum(a.id) }, couv, el("span", {}, a.nom),
           el("small", {}, pluriel(ph.length, "photo", "photos") + (a.preparation ? " · préparé" : "")));
       }), el("button", { class: "album-carte", onclick: () => {
@@ -177,15 +217,26 @@ export function afficher() {
   }
   const a = { id: ouvertId, ...donnees.albums[ouvertId] };
   const ph = presentes(a), manquantes = a.photos.length - ph.length;
-  const deplacer = (i, d) => {
-    const ids = ph.map((p) => p.id), j = i + d;
-    if (j < 0 || j >= ids.length) return;
-    [ids[i], ids[j]] = [ids[j], ids[i]];
+  // réordonner (audit M7) : ◀ ▶ d'un rang, ou « n° » pour placer directement à un rang ; ✕ avec « Annuler »
+  const placer = (i, j) => {
+    const ids = ph.map((p) => p.id);
+    j = Math.max(0, Math.min(ids.length - 1, j));
+    if (j === i) return;
+    const [x] = ids.splice(i, 1);
+    ids.splice(j, 0, x);
     operation({ type: "ordre", id: a.id, photos: ids });
+  };
+  const retirer = (p) => {
+    const avant = a.photos.slice();
+    if (operation({ type: "retirer", id: a.id, photos: [p.id] })) {
+      message("Retirée de l'album (la photo reste dans OneDrive).", "Annuler", () => {
+        if (operation({ type: "ajouter", id: a.id, photos: [p.id] })) operation({ type: "ordre", id: a.id, photos: avant });
+      }, 8000);
+    }
   };
   zone.replaceChildren(
     el("div", { class: "album-tete" },
-      el("button", { class: "icone", "aria-label": "Retour aux albums", onclick: () => retour() }, "‹"),
+      el("button", { class: "icone", "aria-label": "Retour aux albums", onclick: fermerAlbum }, "‹"),
       el("h2", {}, a.nom),
       el("button", { onclick: () => {
         const nom = prompt("Nouveau nom de l'album :", a.nom);
@@ -197,29 +248,43 @@ export function afficher() {
         if (await confirmer({ titre: `Supprimer l'album « ${a.nom} » ?`, bouton: "Supprimer l'album",
           texte: "Seule la liste est supprimée, sur tous les appareils : les photos restent dans OneDrive."
             + (a.preparation ? " La copie déjà préparée dans OneDrive (dossier Albums) n'est pas touchée : supprimez-la d'abord si vous n'en avez plus besoin." : "") })) {
-          operation({ type: "supprimer", id: a.id }); retour();   // « retour » ferme l'album (entrée d'historique)
+          operation({ type: "supprimer", id: a.id }); fermerAlbum();
         }
       } }, "Supprimer")),
     el("p", { class: "petit marge" }, pluriel(ph.length, "photo", "photos") + (manquantes ? ` (${pluriel(manquantes, "n'est plus dans OneDrive", "ne sont plus dans OneDrive")})` : "")
-      + (reordonner ? " · ◀ ▶ déplacent une photo, ✕ la retire de l'album (l'original reste)." : " · touchez une photo pour la voir.")),
+      + (reordonner ? " · ◀ ▶ déplacent une photo d'un rang, son numéro la place directement à un rang, ✕ la retire de l'album (l'original reste)." : " · touchez une photo pour la voir.")),
     ...(prepaOuverte ? [panneauPreparation(a, ph)] : []),
     el("div", { class: "album-photos" }, ...ph.map((p, i) => reordonner
-      ? vignette(p, "album-photo", [el("span", { class: "rang" }, String(i + 1)), el("span", { class: "outils" },
-        el("span", { role: "button", "aria-label": "Plus tôt", onclick: (e) => { e.stopPropagation(); deplacer(i, -1); } }, "◀"),
-        el("span", { role: "button", "aria-label": "Retirer de l'album", onclick: (e) => { e.stopPropagation(); operation({ type: "retirer", id: a.id, photos: [p.id] }); } }, "✕"),
-        el("span", { role: "button", "aria-label": "Plus tard", onclick: (e) => { e.stopPropagation(); deplacer(i, 1); } }, "▶"))])
+      ? vignette(p, "album-photo", [el("span", { class: "rang", role: "button", "aria-label": `Placer à un autre rang (actuellement ${i + 1})`, onclick: (e) => {
+        e.stopPropagation();
+        const n = parseInt(prompt(`Nouveau rang pour cette photo (1 à ${ph.length}) :`, String(i + 1)) || "", 10);
+        if (n >= 1) placer(i, n - 1);
+      } }, String(i + 1)), el("span", { class: "outils" },
+        el("span", { role: "button", "aria-label": "Plus tôt", onclick: (e) => { e.stopPropagation(); placer(i, i - 1); } }, "◀"),
+        el("span", { role: "button", "aria-label": "Retirer de l'album", onclick: (e) => { e.stopPropagation(); retirer(p); } }, "✕"),
+        el("span", { role: "button", "aria-label": "Plus tard", onclick: (e) => { e.stopPropagation(); placer(i, i + 1); } }, "▶"))])
       : (() => { const b = vignette(p, "album-photo", [el("span", { class: "rang" }, String(i + 1))]); b.addEventListener("click", () => ouvrirDans(ph, i)); return b; })())),
   );
 }
 
 // ------------------------------------------------------------------ préparation (copie dans OneDrive)
-let prepaEnCours = false;
+// Choix de taille et avancement gardés dans le module : un rafraîchissement de l'écran ne les perd pas (audit M5).
+let prepaEnCours = false, prepaTaille = "origine", prepaTexte = "";
+const info = el("p", { class: "petit", "aria-live": "polite" });
+let sessionPrete = async () => true;   // fournie par app.js : session Microsoft valable avant une action longue
+export function avantActionLongue(f) { sessionPrete = f; }
+const mo = (o) => `${nf.format(Math.round(o / 1e5) / 10)} Mo`;
 function panneauPreparation(a, ph) {
   const p = a.preparation;
-  const info = el("p", { class: "petit" });
+  info.textContent = prepaTexte;
+  const radio = (v, lib) => {
+    const i = el("input", { type: "radio", name: "prepa-taille", value: v, checked: prepaTaille === v });
+    i.addEventListener("change", () => { prepaTaille = v; });
+    return el("label", {}, i, lib);
+  };
   const choixTaille = el("div", { class: "choix" },
-    el("label", {}, el("input", { type: "radio", name: "prepa-taille", value: "origine", checked: true }), "Taille d'origine (copie faite par OneDrive)"),
-    el("label", {}, el("input", { type: "radio", name: "prepa-taille", value: "2048" }), "Réduite, 2 048 px (plus léger, sans GPS)"));
+    radio("origine", `Taille d'origine (copie faite par OneDrive, ${mo(ph.reduce((s, x) => s + (x.taille || 0), 0))})`),
+    radio("2048", "Réduite, 2 048 px (plus léger, sans GPS)"));
   return el("div", { class: "album-prepa" },
     el("b", {}, "Préparer l'album"),
     el("span", { class: "petit" }, `Les photos sont copiées, dans l'ordre de l'album, dans le dossier OneDrive « Albums/${nomFichier(a.nom)} », prêt à envoyer sur le site de l'album. `
@@ -229,7 +294,7 @@ function panneauPreparation(a, ph) {
       el("button", { onclick: () => ouvrirLien(p) }, "Ouvrir le dossier dans OneDrive"),
       el("button", { class: "danger", onclick: () => supprimerCopie(a) }, "Supprimer cette copie")) : null,
     choixTaille,
-    el("div", { class: "ligne-outils" }, el("button", { class: "principal", disabled: prepaEnCours || !ph.length, onclick: () => preparer(a, ph, info) },
+    el("div", { class: "ligne-outils" }, el("button", { class: "principal", disabled: prepaEnCours || !ph.length, onclick: () => preparer(a, ph) },
       p ? "Préparer à nouveau" : `Préparer (${pluriel(ph.length, "photo", "photos")})`)),
     info);
 }
@@ -247,8 +312,19 @@ async function supprimerCopie(a) {
   try { it = await graph(`/me/drive/items/${p.dossierId}?select=id,name,folder,parentReference`); }
   catch (e) { if (e.status === 404) { operation({ type: "preparation", id: a.id, info: null }); message("Cette copie n'existe plus dans OneDrive."); return; } throw e; }
   if (!it.folder || !/^\/drive\/root:\/Albums$/i.test(it.parentReference?.path || "")) { message("Ce dossier n'est pas une copie d'album : rien n'est supprimé."); return; }
+  // seulement si le dossier ne contient que les copies faites par l'outil (« 001 - … ») : un fichier ajouté à la main
+  // n'est jamais emporté (audit M6)
+  let enfants = [];
+  try {
+    for (let u = `/me/drive/items/${it.id}/children?select=name,folder&top=999`; u;) { const r = await graph(u); enfants.push(...(r.value || [])); u = r["@odata.nextLink"]; }
+  } catch (e) { message("Contenu du dossier illisible : " + messageErreur(e) + ". Rien n'est supprimé."); return; }
+  const etrangers = enfants.filter((x) => x.folder || !/^\d{3,} - /.test(x.name));
+  if (etrangers.length) {
+    message(`Ce dossier contient ${pluriel(etrangers.length, "élément qui ne vient", "éléments qui ne viennent")} pas de l'outil (par exemple « ${etrangers[0].name} ») : rien n'est supprimé. Supprimez-le depuis OneDrive si besoin.`, null, null, 15000);
+    return;
+  }
   if (!(await confirmer({ titre: "Supprimer la copie préparée ?", bouton: "Mettre à la corbeille",
-    texte: `Le dossier « Albums/${it.name} » (${pluriel(it.folder.childCount ?? p.n, "fichier", "fichiers")}) part dans la corbeille de OneDrive. Ce ne sont que des copies : les photos d'origine et l'album restent.` }))) return;
+    texte: `Le dossier « Albums/${it.name} » (${pluriel(enfants.length, "copie", "copies")}) part dans la corbeille de OneDrive. Ce ne sont que des copies : les photos d'origine et l'album restent.` }))) return;
   try {
     await graph(`/me/drive/items/${it.id}`, { method: "DELETE" });
     operation({ type: "preparation", id: a.id, info: null });
@@ -256,13 +332,23 @@ async function supprimerCopie(a) {
   } catch (e) { message("Suppression impossible : " + messageErreur(e) + "."); }
 }
 
-async function preparer(a, ph, info) {
+async function preparer(a, ph) {
   if (prepaEnCours) return;
-  const taille = document.querySelector('input[name="prepa-taille"]:checked')?.value || "origine";
-  if (a.preparation && !(await confirmer({ titre: "Préparer à nouveau ?", bouton: "Préparer", danger: false,
-    texte: "Un nouveau dossier est créé à côté de l'ancien (l'ancienne copie n'est pas supprimée : utilisez « Supprimer cette copie » si besoin)." }))) return;
+  const taille = prepaTaille;
+  // volume annoncé avant de commencer (audit M4) : taille d'origine = place prise en plus dans OneDrive ;
+  // réduite = miniatures téléchargées puis renvoyées par cet appareil
+  const total = ph.reduce((s, x) => s + (x.taille || 0), 0);
+  const nbVideos = ph.filter((x) => x.ty === "v").length;
+  if (!(await confirmer({ titre: a.preparation ? "Préparer à nouveau ?" : "Préparer l'album ?", bouton: "Préparer", danger: false,
+    texte: `${pluriel(ph.length, "photo copiée", "photos copiées")} dans « Albums/${nomFichier(a.nom)} » `
+      + (taille === "origine" ? `à la taille d'origine : environ ${mo(total)} de plus dans OneDrive (copie faite par OneDrive, rien ne passe par cet appareil).`
+        : `réduites à 2 048 px (environ 0,5 à 1 Mo chacune, envoyées par cet appareil)${nbVideos ? ` ; ${pluriel(nbVideos, "vidéo copiée", "vidéos copiées")} telle${nbVideos > 1 ? "s" : ""} quelle${nbVideos > 1 ? "s" : ""}` : ""}.`)
+      + (a.preparation ? " Un nouveau dossier est créé à côté de l'ancien, qui n'est pas supprimé." : "") }))) return;
+  if (!(await sessionPrete())) return;
   prepaEnCours = true;
-  const montrer = (t) => { info.textContent = t; };
+  const montrer = (t) => { prepaTexte = t; info.textContent = t; };
+  let verrou = null;
+  try { verrou = await navigator.wakeLock?.request("screen"); } catch { /* refusé : tant pis */ }
   try {
     montrer("Création du dossier dans OneDrive…");
     const racine = await dossierRacine("Albums");
@@ -291,9 +377,22 @@ async function preparer(a, ph, info) {
     const travail = async () => { while (k < ph.length) { const i = k++; await une(ph[i], i); } };
     await Promise.all([travail(), travail(), travail(), travail()]);
     operation({ type: "preparation", id: a.id, info: { dossierId: dossier.id, nom: dossier.name, date: new Date().toISOString(), taille, n: faits, echecs } });
-    message(`Album préparé dans OneDrive : « Albums/${dossier.name} »` + (echecs ? `, ${echecs} photo${echecs > 1 ? "s" : ""} en échec.` : ".")
-      + (taille === "origine" ? " OneDrive termine les copies en arrière-plan (quelques minutes pour les vidéos)." : ""), null, null, 15000);
+    // copies « taille d'origine » : OneDrive les termine en arrière-plan ; on recompte le dossier un peu plus tard (audit M4)
+    montrer(`Préparé : « Albums/${dossier.name} », ${pluriel(faits, "copie demandée", "copies demandées")}${echecs ? `, ${echecs} en échec` : ""}.`
+      + (taille === "origine" ? " OneDrive termine les copies en arrière-plan ; vérification dans une minute…" : ""));
+    message(`Album préparé dans OneDrive : « Albums/${dossier.name} »` + (echecs ? `, ${echecs} photo${echecs > 1 ? "s" : ""} en échec.` : "."), null, null, 10000);
+    if (taille === "origine") setTimeout(() => verifierCopies(dossier.id, faits), 60000);
   } catch (e) {
     montrer("Préparation impossible : " + messageErreur(e) + ".");
-  } finally { prepaEnCours = false; if (estOuvert()) afficher(); }
+  } finally { prepaEnCours = false; verrou?.release?.().catch(() => {}); if (estOuvert()) afficher(); }
+}
+async function verifierCopies(dossierId, attendues) {
+  try {
+    const it = await graph(`/me/drive/items/${dossierId}?select=folder`);
+    const n = it.folder?.childCount ?? 0;
+    prepaTexte = n >= attendues ? `Vérifié : les ${nf.format(n)} copies sont dans OneDrive.`
+      : `${nf.format(n)} copies sur ${nf.format(attendues)} pour le moment : OneDrive n'a peut-être pas fini (gros fichiers), ou certaines ont échoué (espace OneDrive plein ?). Ouvrez le dossier pour vérifier.`;
+    info.textContent = prepaTexte;
+    if (n < attendues) message(prepaTexte, null, null, 15000);
+  } catch { /* vérification impossible : sans gravité */ }
 }

@@ -57,11 +57,24 @@ function fusionnerDans(dest, j) {
 
 // Une photo analysée par deux appareils : la première analyse valide l'emporte. Une décision : la plus récente l'emporte
 // (une décision annulée est une décision « nom: null », plus récente).
+// Audit I2 (2026-11-29) : une décision « photo#n » note la date de l'analyse sur laquelle elle a été prise (« a ») ; si
+// deux appareils ont analysé la même photo, l'analyse à laquelle se rapportent des décisions est gardée (sinon le
+// numéro n pourrait désigner un autre visage dans l'autre analyse).
 function fusionner() {
-  const photos = {}, decisions = {};
+  const photos = {}, decisions = {}, toutes = {};
   for (const j of [mien, ...autres]) {
-    for (const [id, p] of Object.entries(j.photos || {})) if (valide(p) && (!photos[id] || p.date < photos[id].date)) photos[id] = p;
+    for (const [id, p] of Object.entries(j.photos || {})) {
+      if (!valide(p)) continue;
+      (toutes[id] ||= []).push(p);
+      if (!photos[id] || p.date < photos[id].date) photos[id] = p;
+    }
     for (const [cle, d] of Object.entries(j.decisions || {})) if (!decisions[cle] || d.date > decisions[cle].date) decisions[cle] = d;
+  }
+  for (const [cle, d] of Object.entries(decisions)) {
+    const id = cle.split("#")[0];
+    if (!d.a || !toutes[id] || photos[id]?.date === d.a) continue;
+    const visee = toutes[id].find((p) => p.date === d.a);
+    if (visee) photos[id] = visee;
   }
   fusion = { photos, decisions };
 }
@@ -76,7 +89,8 @@ export function ajouterAnalyse(id, visages) {
 
 // nom : un nom, "__inconnu__", "__ignore__", ou null pour annuler une décision.
 export function decider(cle, nom) {
-  mien.decisions[cle] = { nom, date: new Date().toISOString() };
+  const a = cle.includes("#") ? fusion.photos[cle.split("#")[0]]?.date : undefined;   // analyse visée (voir fusionner)
+  mien.decisions[cle] = { nom, date: new Date().toISOString(), ...(a ? { a } : {}) };
   fusion.decisions[cle] = mien.decisions[cle];
   modifie = true;
 }
@@ -125,7 +139,7 @@ const auRevoir = () => { if (modifie && !arrete) enregistrer().catch((e) => cons
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") auRevoir(); });
 window.addEventListener("pagehide", auRevoir);
 
-const decisionDe = (cle) => { const d = fusion.decisions[cle]; return d && d.nom !== null ? d : null; };
+export const decisionDe = (cle) => { const d = fusion.decisions[cle]; return d && d.nom !== null ? d : null; };
 
 // Reporte les visages et décisions des journaux dans l'état affiché (recherche par nom, filtres, visionneuse).
 // Une photo entrée depuis dans le catalogue (nouvel export après un passage de TriPhotos) garde les visages du
@@ -143,7 +157,23 @@ export function appliquer() {
         niveau: v.niveau === "sur" ? 2 : v.niveau === "confirmer" ? 1 : 0, proba: v.score, top: v.top, etat: v.niveau, nouveau: true };
     }));
   }
+  // visages du catalogue nommés ou corrigés depuis l'application (étape 7) : « cat:<identifiant du visage> ». Le nom
+  // d'origine est gardé (nomCatalogue) pour qu'une correction annulée le rétablisse.
+  const cles = Object.keys(fusion.decisions).filter((k) => k.startsWith("cat:"));
+  if (!cles.length && !catalogueModifie) return;
+  const parId = new Map();
+  for (const vs of etat.visages.values()) for (const v of vs) if (!v.nouveau) parId.set(String(v.id), v);
+  catalogueModifie = false;
+  for (const v of parId.values()) if (v.nomCatalogue !== undefined) { v.nom = v.nomCatalogue; v.manuel = v.manuelCatalogue; }
+  for (const k of cles) {
+    const v = parId.get(k.slice(4)), d = decisionDe(k);
+    if (!v || !d) continue;
+    if (v.nomCatalogue === undefined) { v.nomCatalogue = v.nom; v.manuelCatalogue = v.manuel; }
+    v.nom = d.nom; v.manuel = 1;
+    catalogueModifie = true;
+  }
 }
+let catalogueModifie = false;   // des visages du catalogue portent un nom venu des journaux (à rétablir si annulé)
 
 // Visages à confirmer ou à nommer, sans décision (ou décision annulée) : du plus probable au moins probable.
 export function aConfirmer() {

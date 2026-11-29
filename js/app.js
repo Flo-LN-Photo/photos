@@ -17,6 +17,8 @@ import { apresConstruction } from "./donnees.js";
 import * as idees from "./idees.js";
 import * as albums from "./ecran-albums.js";
 import * as video from "./video.js";
+import * as nommer from "./ecran-nommer.js";
+import * as zoom from "./zoom.js";
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...enfants) => {
@@ -88,7 +90,8 @@ function surveillerMisesAJour() {
 function activerMiseAJour() { regSW?.waiting?.postMessage({ type: "activer" }); }
 // Hors ligne : on le dit (l'application continue avec sa copie locale) ; au retour du réseau, synchronisation.
 window.addEventListener("offline", () => { if (!$("#appli").hidden) message("Hors ligne : les photos déjà chargées restent visibles, les nouvelles attendront le réseau."); });
-window.addEventListener("online", () => { if (!$("#appli").hidden) synchroniserDiscret(); });
+// retour du réseau : synchronisation, idées et changements d'albums restés sur l'appareil (audit I7, M2)
+window.addEventListener("online", () => { if (!$("#appli").hidden) { synchroniserDiscret(); idees.reprendre(); albums.rafraichir(); } });
 
 // ------------------------------------------------------------------ démarrage
 async function demarrer() {
@@ -110,6 +113,7 @@ async function demarrer() {
   rafraichir();
   synchroniserDiscret();
   albums.charger().catch((e) => console.warn("albums", e));   // paniers d'album (fichier partagé dans OneDrive)
+  idees.reprendre();   // idée notée hors ligne lors d'une session précédente
   // reconnaissance des nouvelles photos : journaux des appareils, puis analyse de ce qui reste (jamais avant : des
   // photos déjà analysées par un autre appareil seraient refaites)
   J.charger().then(async () => {
@@ -145,8 +149,11 @@ function conditionsAnalyse() {
   const r = reglageAnalyse();
   if (r === "jamais") return "Analyse des nouvelles photos désactivée sur cet appareil.";
   if (!navigator.onLine) return "Analyse en pause : pas de connexion.";
-  if ((r === "wifi" || r === "wifi-charge") && navigator.connection?.type === "cellular") return "Analyse en pause : en attente du Wi-Fi.";
-  if (r === "wifi-charge" && batterie && !batterie.charging) return "Analyse en pause : en attente de la mise en charge.";
+  // sur téléphone, une information inconnue (navigateur sans ces interfaces) vaut « pas de Wi-Fi » / « pas en
+  // charge » : jamais 175 Mo de modèles en données mobiles par erreur (audit M12)
+  const type = navigator.connection?.type;
+  if ((r === "wifi" || r === "wifi-charge") && (type === "cellular" || (TELEPHONE && (!type || type === "unknown")))) return "Analyse en pause : en attente du Wi-Fi.";
+  if (r === "wifi-charge" && (batterie ? !batterie.charging : TELEPHONE)) return "Analyse en pause : en attente de la mise en charge.";
   return "";
 }
 function majConfirmer() {
@@ -162,10 +169,17 @@ let texteAnalyse = "", recoMasque = false;
 function nonAnalysees() {
   return journauxLus ? etat.photos.filter((p) => !p.cat && p.ty === "i" && !p.q && !J.dejaAnalysee(p.id) && (echecsParPhoto[p.id] || 0) < ECHECS_MAX).length : 0;
 }
+// Au plus une mise à jour par seconde ; pendant l'analyse, seul le texte d'avancement change (pas de parcours des
+// 100 000 photos à chaque étape, audit M13).
+let minuterieReco = null, dernierReco = 0, confirmerEnCache = 0;
 function majEtatReco() {
+  const attente = 1000 - (Date.now() - dernierReco);
+  if (attente > 0) { if (!minuterieReco) minuterieReco = setTimeout(() => { minuterieReco = null; majEtatReco(); }, attente); return; }
+  dernierReco = Date.now();
   const zone = $("#etat-reco");
   if (!zone || recoMasque || !journauxLus) { if (zone) zone.hidden = true; return; }
-  const n = nonAnalysees(), c = ecranConfirmer.nombre();
+  if (!analyseEnCours) confirmerEnCache = ecranConfirmer.nombre();
+  const n = analyseEnCours ? 0 : nonAnalysees(), c = confirmerEnCache;
   const parts = [];
   if (analyseEnCours && texteAnalyse) parts.push(texteAnalyse.replace(/^Analyse des nouvelles photos/, "Analyse des visages"));
   else if (n) {
@@ -251,10 +265,23 @@ ecranConfirmer.installer({
   annoncer: (texte, annuler) => message(texte, "Annuler", annuler, 15000),
   confirmer,
 });
-// Boîte à idées, albums, lecteur vidéo : modules à part, qui reçoivent les outils de l'interface.
+// Avant une action longue (lot de suppression ou de restauration, préparation d'album, coupe vidéo, envoi groupé) : la
+// session Microsoft doit être valable, sinon la redirection vers Microsoft couperait l'action (audit M5). Session
+// expirée : on propose de se reconnecter, et rien n'est commencé.
+async function sessionAvantAction() {
+  try { if (await auth.sessionPrete()) return true; }
+  catch (e) { message("Connexion à Microsoft impossible : " + messageErreur(e) + "."); return false; }
+  if (await confirmer({ titre: "Reconnexion nécessaire", bouton: "Se reconnecter", danger: false,
+    texte: "La session Microsoft a expiré (elle dure 24 heures). Reconnectez-vous, puis relancez l'opération : rien n'a été commencé." })) auth.seConnecter();
+  return false;
+}
+// Boîte à idées, albums, lecteur vidéo, nommage : modules à part, qui reçoivent les outils de l'interface.
 idees.installer({ message, messageErreur, retour });
 albums.installer({ message, messageErreur, confirmer, retour, ouvrirDans, estOuvert: () => ongletCourant === "albums" });
-video.installer({ message, messageErreur, confirmer, synchroniser: () => synchroniserDiscret() });
+albums.avantActionLongue(sessionAvantAction);
+video.installer({ message, messageErreur, confirmer, synchroniser: () => synchroniserDiscret(), sessionPrete: sessionAvantAction });
+nommer.installer({ message, confirmer, nomsFrequents: () => (comptes ||= comptesPersonnes(criteres.auto)).slice(0, 8).map(([n]) => n),
+  apres: () => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond(); if (courantId) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); } } });
 $("#reglage-analyse").addEventListener("change", (e) => {
   try { localStorage.setItem("pf.analyse", e.target.value); } catch { /* rien */ }
   analyseFond();
@@ -265,6 +292,8 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible" || $("#appli").hidden || Date.now() - dernierRetour < 5 * 60000) return;
   dernierRetour = Date.now();
   synchroniserDiscret();
+  idees.reprendre();
+  albums.rafraichir();
   J.charger({ autresSeulement: true }).then(() => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond(); }).catch(() => {});
 });
 
@@ -591,7 +620,9 @@ async function supprimer(ids) {
   const p0 = n === 1 ? etat.parId.get(ids[0]) : null;
   const ok = await confirmer({
     titre: n > 1 ? `Mettre ${nf.format(n)} photos à la corbeille ?` : "Mettre cette photo à la corbeille ?",
-    texte: (p0 ? `« ${p0.nom} »${p0.dt ? ", " + moisDe(p0.dt) : ""}. ` : "")
+    texte: (visSource === "album" && !$("#visionneuse").hidden   // audit I8 : ne pas confondre avec « retirer de l'album »
+      ? "Attention : ceci supprime la photo d'origine de OneDrive, pas seulement de l'album (pour la sortir de l'album seulement : « Retirer de l'album », sous la photo). " : "")
+      + (p0 ? `« ${p0.nom} »${p0.dt ? ", " + moisDe(p0.dt) : ""}. ` : "")
       + (n > 1 ? "Elles partent" : "Elle part") + " dans la corbeille de OneDrive, où " + (n > 1 ? "elles restent récupérables" : "elle reste récupérable")
       + " en principe 30 jours. Elle" + (n > 1 ? "s disparaîtront" : " disparaîtra") + " aussi des autres appareils."
       + (n > SEUIL_LOT ? ` Pour confirmer, tapez le nombre de photos : ${nf.format(n)}.` : ""),
@@ -599,7 +630,7 @@ async function supprimer(ids) {
     image: p0 ? mini.connue(p0.id) || null : null,
     saisie: n > SEUIL_LOT ? String(n) : null,
   });
-  if (!ok) return false;
+  if (!ok || !(await sessionAvantAction())) return false;
   bloquer(true);
   try {
     message(`Mise à la corbeille de ${pluriel(n, "photo", "photos")}…`, null, null, 600000);
@@ -619,7 +650,7 @@ async function supprimer(ids) {
 }
 // nouvel essai des photos restées (déjà confirmées par l'utilisateur)
 async function supprimerSansDemander(ids) {
-  if (operationEnCours) return;
+  if (operationEnCours || !(await sessionAvantAction())) return;
   bloquer(true);
   try {
     const r = await mettreALaCorbeille(ids);
@@ -632,6 +663,7 @@ async function supprimerSansDemander(ids) {
 // date : l'opération notée sur l'appareil, d'où les photos restaurées sont retirées (même en cas d'échec partiel)
 async function restaurerPhotos(ids, date) {
   if (operationEnCours) { message("Une opération est déjà en cours : réessayez dans un instant."); return; }
+  if (!(await sessionAvantAction())) return;
   bloquer(true);
   try {
     message(`Restauration de ${pluriel(ids.length, "photo", "photos")}…`, null, null, 600000);
@@ -1152,7 +1184,8 @@ function vueEvenements() {
 // courantId : identifiant de la photo affichée, seule référence pour supprimer, envoyer ou ouvrir dans OneDrive ;
 // courant : sa position dans la liste, pour ‹ › (la liste ne change pas sous la visionneuse : voir rafraichirFond).
 // vliste : photos parcourues par ‹ › (la grille, ou un album ouvert) ; visSource : "grille" ou "album".
-let courant = -1, courantId = null, cadres = true, vliste = [], visSource = "grille";
+let courant = -1, courantId = null, cadres = true, vliste = [], visSource = "grille", zoomPhoto = null;
+const nommerOuvert = () => $("#nommer").open;
 // Ouvre la visionneuse sur une liste donnée (album) ; ouvrir(i) seul = la grille.
 function ouvrirDans(photos, i) { vliste = photos; visSource = "album"; ouvrir(i, 0, true); }
 // sens : -1 ou 1 pour ‹ › ; les photos disparues entre-temps (synchronisation différée) sont alors sautées
@@ -1179,11 +1212,19 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   $("#vis-visages").replaceChildren();
   // visages
   const vis = typeof p.c === "string" || p.c >= 0 ? etat.visages.get(p.c) || [] : [];
-  $("#vis-visages").replaceChildren(...vis.filter((v) => !v.doublon || v.nom).map((v) => {
-    const nom = v.nom && !etat.speciaux.has(v.nom) ? v.nom : (!v.nom && v.auto && v.niveau >= (criteres.auto === "tous" ? 1 : 2) && criteres.auto !== "aucun" && !etat.speciaux.has(v.auto)) ? v.auto : null;
+  // cadres : nom donné (trait plein), proposé (pointillés, « ? » : sûr ; « ?? » : à confirmer) ; toucher un cadre pour
+  // nommer ou corriger le visage (étape 7)
+  if (zoomPhoto !== p.id) { zoom.remettre(); zoomPhoto = p.id; }
+  $("#vis-visages").replaceChildren(...vis.filter((v) => (!v.doublon || v.nom) && v.nom !== "__ignore__").map((v) => {
+    const nom = v.nom && !etat.speciaux.has(v.nom) ? v.nom : (!v.nom && v.auto && v.niveau >= 1 && criteres.auto !== "aucun" && !etat.speciaux.has(v.auto)) ? v.auto : null;
     const auto = !v.nom && nom;
-    return el("div", { class: "cadre" + (auto ? " auto" : "") + (nom ? "" : " anonyme"), style: `left:${v.b[0] * 100}%;top:${v.b[1] * 100}%;width:${v.b[2] * 100}%;height:${v.b[3] * 100}%` },
-      nom ? el("span", {}, nom + (auto ? " ?" : "")) : null);
+    const c = el("button", { class: "cadre" + (auto ? " auto" : "") + (auto && v.niveau < 2 ? " probable" : "") + (nom ? "" : " anonyme"),
+      style: `left:${v.b[0] * 100}%;top:${v.b[1] * 100}%;width:${v.b[2] * 100}%;height:${v.b[3] * 100}%`,
+      "aria-label": (nom ? nom + (auto ? " (proposé)" : "") : "Visage sans nom") + " : toucher pour nommer ou corriger",
+      title: "Nommer ou corriger ce visage" },
+    nom ? el("span", {}, nom + (auto ? (v.niveau < 2 ? " ??" : " ?") : "")) : null);
+    c.addEventListener("click", (e) => { e.stopPropagation(); nommer.ouvrir(p, v); });
+    return c;
   }));
   $("#vis-visages").hidden = !cadres || p.ty === "v";
   // informations
@@ -1202,7 +1243,13 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   $("#vis-infos").replaceChildren(...[
     noms.length ? el("p", { class: "noms" }, ...noms.map((n) => el("button", { class: "puce", onclick: () => { retour(); criteres.noms = [n]; rafraichir(); } }, n))) : null,
     reco ? el("p", { class: "petit vis-reco" }, reco) : null,
-    p.ty === "v" ? el("p", {}, el("button", { onclick: () => video.ouvrirCoupe(p) }, "Couper la vidéo…")) : null,
+    video.coupable(p) ? el("p", {}, el("button", { onclick: () => video.ouvrirCoupe(p) }, "Couper la vidéo…")) : null,
+    visSource === "album" && albums.albumOuvert() ? el("p", {}, el("button", { onclick: () => {
+      if (!albums.retirerDeLAlbumOuvert(p.id)) return;
+      vliste = vliste.filter((x) => x.id !== p.id);   // la visionneuse passe à la suivante de l'album
+      const j = Math.min(courant, vliste.length - 1);
+      if (j >= 0) ouvrir(j, 0, true); else retour();
+    } }, `Retirer de l'album « ${albums.albumOuvert()} »`)) : null,
     el("p", {}, el("b", {}, p.nom), " — ", pr.chemin.replace(/^Images\/?/, "") || "Images"),
     el("p", { class: "petit" }, [p.date ? (p.dsrc === "f" ? `Fichier modifié le ${p.date.replace("T", " à ")} (date de prise de vue inconnue)`
       : !p.dt ? `Date de l'appareil : ${p.date.replace("T", " à ")} (sans doute fausse)`
@@ -1229,21 +1276,26 @@ $("#vis-img").addEventListener("load", placerCadres);
 window.addEventListener("resize", placerCadres);
 function fermer() {
   $("#visionneuse").hidden = true; courant = -1; courantId = null;
-  video.arreter(); video.fermerCoupe();
+  video.arreter(); video.fermerCoupe(); nommer.fermer();
+  zoom.remettre(); zoomPhoto = null;
   if (visSource === "album") albums.apresVisionneuse();
 }
 // Visionneuse, filtres, menu, sélection et onglets autres que Photos occupent une entrée d'historique : le bouton
 // « retour » d'Android les ferme au lieu de quitter l'application ; les boutons de fermeture reviennent aussi en arrière.
 // Ferme le panneau le plus haut (un seul à la fois) : envoi, visionneuse, filtres, menu, puis mode sélection.
 function fermerHaut() {
-  let ferme = true;
+  let ferme = true, fa;
   if (envoi.ouvert()) envoi.fermerEnvoi();
   else if (envoi.lotOuvert()) envoi.fermerEnvoiLot();
   else if (!$("#visionneuse").hidden) fermer();
   else if (!$("#filtres").hidden) $("#filtres").hidden = true;
   else if (!$("#menu").hidden) fermerMenu();
   else if (idees.ouvert()) idees.fermer();
-  else if (albums.fermerHaut()) { /* album ouvert, choix d'album ou préparation : fermé */ }
+  else if (nommerOuvert()) nommer.fermer();
+  else if ((fa = albums.fermerHaut())) {
+    // album refermé par « retour » : il n'avait pas d'entrée d'historique, celle de l'onglet est remise (audit I3)
+    if (fa === "album" && ongletCourant === "albums") history.pushState("onglet", "");
+  }
   else if (modeSelection) sortirSelection();
   else ferme = false;
   if (ferme) reprendre();
@@ -1259,7 +1311,7 @@ window.addEventListener("popstate", () => {
   if (!fermerHaut() && ongletCourant !== "photos") basculerOnglet("photos", false);
 });
 $("#btn-fermer-vis").addEventListener("click", retour);
-envoi.installer({ retour });
+envoi.installer({ retour, sessionAvantAction });
 $("#btn-envoyer-vis").addEventListener("click", () => {
   const p = courantId && etat.parId.get(courantId);
   if (!p) { message("Cette photo n'est plus dans OneDrive."); return; }
@@ -1288,10 +1340,15 @@ document.addEventListener("keydown", (e) => {
 });
 // balayage sur téléphone
 let x0 = null;
-// (pas sur le lecteur vidéo : glisser sur sa barre de lecture ne doit pas changer de photo)
-$("#vis-cadre").addEventListener("touchstart", (e) => { x0 = e.target.closest("video") ? null : e.touches[0].clientX; }, { passive: true });
+// Sur une vidéo, le balayage marche partout sauf sur la bande des commandes en bas (barre de lecture), audit I5 ;
+// pas de balayage à deux doigts ni sur une photo agrandie (zoom).
+$("#vis-cadre").addEventListener("touchstart", (e) => {
+  const v = e.target.closest("video");
+  const surCommandes = v && e.touches[0].clientY > v.getBoundingClientRect().bottom - 70;
+  x0 = surCommandes || e.touches.length > 1 || zoom.actif() ? null : e.touches[0].clientX;
+}, { passive: true });
 $("#vis-cadre").addEventListener("touchend", (e) => {
-  if (x0 == null) return;
+  if (x0 == null || zoom.actif() || e.touches.length) { x0 = null; return; }
   const dx = e.changedTouches[0].clientX - x0; x0 = null;
   if (Math.abs(dx) > 60) (dx > 0 ? $("#vis-prec") : $("#vis-suiv")).click();
 });

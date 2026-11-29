@@ -33,25 +33,47 @@ export async function ouvrirEnvoi(p) {
   boutons(false);
   const mon = ++jeton;
   try {
-    src = await E.source(p);
-    if (mon !== jeton) return;
     if (p.ty === "v") {
+      src = await E.source(p);
+      if (mon !== jeton) return;
       fichier = new File([src.blob], p.nom, { type: src.blob.type || "video/mp4" });
       etatTexte(`Vidéo d'origine, ${(fichier.size / 1e6).toFixed(1)} Mo, sans retouche.`);
       boutons(true);
       return;
     }
-    bmp = await createImageBitmap(src.blob, { imageOrientation: "from-image" });
+    // audit I14 (2026-11-29) : la taille proposée (1 600 px) se fait depuis la miniature OneDrive de 2 048 px ; l'original
+    // (plusieurs Mo) n'est téléchargé que si l'on choisit « Taille d'origine »
+    await chargerImage(p, true, mon);
     if (mon !== jeton) return;
-    const r = Math.min(1, APERCU_MAX / Math.max(bmp.width, bmp.height));
-    petit = r < 1 ? await createImageBitmap(bmp, { resizeWidth: Math.round(bmp.width * r), resizeHeight: Math.round(bmp.height * r), resizeQuality: "medium" }) : bmp;
-    if (mon !== jeton) return;
-    apercu();
     await produire();
   } catch (e) {
     console.error(e);
     etatTexte("Impossible de préparer cette photo : " + enClair(e) + ".");
   }
+}
+// Charge l'image (miniature 2 048 px si « reduite », sinon l'original) ; un recadrage déjà tracé suit le changement d'échelle.
+async function chargerImage(p, reduite, mon) {
+  const s = await E.source(p, { reduite });
+  if (mon !== jeton) return;
+  s.complet = !reduite;   // la meilleure version disponible (l'original, ou la grande miniature d'un format illisible)
+  const b = await createImageBitmap(s.blob, { imageOrientation: "from-image" });
+  if (mon !== jeton) { b.close?.(); return; }
+  const k = bmp ? b.width / bmp.width : 1;
+  if (etatEnvoi.crop && k !== 1) etatEnvoi.crop = { x: etatEnvoi.crop.x * k, y: etatEnvoi.crop.y * k, w: etatEnvoi.crop.w * k, h: etatEnvoi.crop.h * k };
+  if (petit && petit !== bmp) petit.close?.();
+  bmp?.close?.();
+  src = s; bmp = b;
+  const r = Math.min(1, APERCU_MAX / Math.max(bmp.width, bmp.height));
+  petit = r < 1 ? await createImageBitmap(bmp, { resizeWidth: Math.round(bmp.width * r), resizeHeight: Math.round(bmp.height * r), resizeQuality: "medium" }) : bmp;
+  apercu();
+}
+// « Taille d'origine » choisie alors que l'image vient de la miniature : on télécharge l'original
+async function originalSiBesoin() {
+  if (etatEnvoi.taille !== "origine" || !photo || src?.complet || photo.ty === "v") return;
+  const mon = ++jeton;
+  boutons(false);
+  etatTexte("Téléchargement de la photo d'origine…");
+  try { await chargerImage(photo, false, mon); } catch (e) { if (mon === jeton) etatTexte("Photo d'origine indisponible : " + enClair(e) + "."); }
 }
 
 export function fermerEnvoi() {
@@ -231,7 +253,9 @@ function aPreparer() {
   $("#btn-envoyer-lot").disabled = $("#btn-telecharger-lot").disabled = true;
 }
 
+let assurerSession = async () => true;   // fournie par app.js (session Microsoft valable avant une action longue)
 async function preparerLot() {
+  if (!(await assurerSession())) return;
   const mon = ++lot.jeton;
   const { taille, sansGps, gardees } = choixLot();
   const info = $("#envoi-lot-info");
@@ -262,7 +286,8 @@ async function preparerLot() {
 }
 
 // ------------------------------------------------------------------ commandes
-export function installer({ retour }) {
+export function installer({ retour, sessionAvantAction }) {
+  if (sessionAvantAction) assurerSession = sessionAvantAction;
   $("#envoi-lot-tailles").replaceChildren(...E.TAILLES_ENVOI.map(([v, lib]) => {
     const l = document.createElement("label");
     const i = Object.assign(document.createElement("input"), { type: "radio", name: "envoi-lot-taille", value: v, checked: v === "1600" });
@@ -309,7 +334,7 @@ export function installer({ retour }) {
   });
   $("#btn-sans-cadre").addEventListener("click", () => { etatEnvoi.crop = null; etatEnvoi.cadre = "libre"; majControles(); if (bmp) { apercu(); aProduire(); } });
   $("#envoi-lum").addEventListener("input", (ev) => { etatEnvoi.lum = +ev.target.value; if (bmp) { apercu(); aProduire(); } });
-  for (const r of document.querySelectorAll('input[name="envoi-taille"]')) r.addEventListener("change", () => { etatEnvoi.taille = r.value; aProduire(); });
+  for (const r of document.querySelectorAll('input[name="envoi-taille"]')) r.addEventListener("change", async () => { etatEnvoi.taille = r.value; await originalSiBesoin(); aProduire(); });
   $("#envoi-gps").addEventListener("change", (ev) => { etatEnvoi.sansGps = ev.target.checked; aProduire(); });
   $("#btn-envoyer").addEventListener("click", async () => {
     if (!fichier) return;

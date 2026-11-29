@@ -14,7 +14,7 @@ const u64 = (v, o) => v.getUint32(o) * 2 ** 32 + v.getUint32(o + 4);
 const type4 = (b, o) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
 
 // ------------------------------------------------------------------ lecture par plages
-export function lecteur(url) {
+export function lecteur(url, arret = null) {   // arret : AbortSignal (bouton « Arrêter »)
   let adresse = url;
   return {
     async lire(debut, fin) {   // [debut, fin[ ; un serveur peut rendre moins que demandé : on redemande la suite
@@ -23,13 +23,15 @@ export function lecteur(url) {
       let essais = 0;
       while (debut + n < fin) {
         let r;
-        try { r = await fetch(adresse, { headers: { Range: `bytes=${debut + n}-${fin - 1}` }, signal: AbortSignal.timeout(120000) }); }
-        catch (e) {   // coupure passagère : jusqu'à 3 nouveaux essais
-          if (++essais > 3) throw e;
+        const signal = arret ? AbortSignal.any([arret, AbortSignal.timeout(120000)]) : AbortSignal.timeout(120000);
+        try { r = await fetch(adresse, { headers: { Range: `bytes=${debut + n}-${fin - 1}` }, signal }); }
+        catch (e) {   // coupure passagère : jusqu'à 3 nouveaux essais (jamais après « Arrêter »)
+          if (arret?.aborted || ++essais > 3) throw e;
           await new Promise((ok) => setTimeout(ok, 1500 * essais));
           continue;
         }
-        if (r.status !== 206 && !(r.status === 200 && debut + n === 0)) throw Object.assign(new Error(`lecture de la vidéo : ${r.status}`), { status: r.status });
+        // 200 = le serveur ignore la demande de plage : on n'avale pas tout le fichier (audit M9)
+        if (r.status !== 206) { r.body?.cancel().catch(() => {}); throw Object.assign(new Error(`lecture de la vidéo par morceaux impossible (${r.status})`), { status: r.status }); }
         const b = new Uint8Array(await r.arrayBuffer());
         if (!b.length) throw new Error("lecture de la vidéo : réponse vide");
         const k = Math.min(b.length, fin - debut - n);
@@ -203,26 +205,62 @@ export async function preparerCoupe(L, tailleFichier, debutS, finS) {
   const ftyp = bf ? await L.lire(bf.debut, bf.debut + bf.taille) : boite("ftyp", Uint8Array.from("isom\0\0\x02\0isomiso2mp41", (c) => c.charCodeAt(0)));
   const mvhd = trouver(moov, "mvhd"), echelleFilm = mvhd.corps[0] === 1 ? u32(dv(mvhd.corps), 20) : u32(dv(mvhd.corps), 12);
 
-  const pistes = moov.enfants.filter((e) => e.type === "trak").map((trak) => ({ trak, e: echantillons(trak) }));
-  if (!pistes.length) throw new Error("aucune piste dans la vidéo");
-  const ref = pistes.find((p) => p.e.genre === "vide") || pistes[0];
-  // début : image clé précédente ; fin : exclue
+  // pistes gardées (audit M8) : la piste vidéo principale et les pistes son ; les autres (2e vidéo, métadonnées) sont
+  // retirées, ainsi que les références entre pistes (« tref »)
+  const toutes = moov.enfants.filter((e) => e.type === "trak").map((trak) => ({ trak, e: echantillons(trak) }));
+  const ref = toutes.find((p) => p.e.genre === "vide") || toutes.find((p) => p.e.genre === "soun");
+  if (!ref) throw new Error("aucune piste vidéo ou son dans le fichier");
+  const pistes = toutes.filter((p) => p === ref || p.e.genre === "soun");
+  // liste d'édition (audit I1) : temps de présentation (celui du lecteur, en secondes) d'un échantillon
+  //   = éditions vides du début + (instant de décodage + décalage de composition − media_time) / échelle
+  for (const p of pistes) {
+    const elst = trouver(p.trak, "edts", "elst");
+    let vide = 0, media = 0, segments = 0;
+    if (elst) {
+      const c = elst.corps, w = dv(c), v1 = c[0] === 1, nb = u32(w, 4);
+      for (let j = 0; j < nb; j++) {
+        const o = 8 + j * (v1 ? 20 : 12);
+        const duree = v1 ? u64(w, o) : u32(w, o);
+        const mt = v1 ? w.getInt32(o + 8) * 2 ** 32 + w.getUint32(o + 12) : w.getInt32(o + 4);
+        if (mt < 0) { if (!segments) vide += duree / echelleFilm; }
+        else { if (!segments) media = mt; segments++; }
+      }
+    }
+    if (segments > 1) throw new Error("vidéo déjà montée (plusieurs passages, ralenti…) : coupe non prise en charge");
+    const e = p.e;
+    p.pres = (i) => vide + (e.dts[i] + (e.cts ? e.cts[i] : 0) - media) / e.echelle;
+  }
+  // début : image clé dont la présentation précède le point choisi ; fin : dernier échantillon présenté avant la fin
   const R = ref.e;
-  const t0 = debutS * R.echelle, t1 = finS * R.echelle;
-  let k = 0;
-  for (let i = 0; i < R.n && R.dts[i] <= t0; i++) if (!R.cles || R.cles.has(i)) k = i;
-  const debutReel = R.dts[k] / R.echelle;
-  let finReelle = debutReel;
-  for (let i = k; i < R.n && R.dts[i] < t1; i++) finReelle = (R.dts[i] + R.durees[i]) / R.echelle;
-  if (finReelle <= debutReel) throw new Error("passage trop court");
+  let k = -1, premiere = -1;
+  for (let i = 0; i < R.n; i++) {
+    if (R.cles && !R.cles.has(i)) continue;
+    if (premiere < 0) premiere = i;
+    if (ref.pres(i) <= debutS) k = i;
+  }
+  if (k < 0) k = Math.max(0, premiere);
+  let j = k;
+  for (let i = k; i < R.n; i++) if (ref.pres(i) < finS) j = i;
+  ref.garde = [];
+  for (let i = k; i <= j; i++) ref.garde.push(i);
+  let debutReel = Infinity, finReelle = -Infinity;
+  for (const i of ref.garde) { debutReel = Math.min(debutReel, ref.pres(i)); finReelle = Math.max(finReelle, ref.pres(i) + R.durees[i] / R.echelle); }
+  if (!(finReelle > debutReel)) throw new Error("passage trop court");
 
-  // échantillons gardés par piste (même fenêtre de temps pour toutes les pistes)
+  // autres pistes : les échantillons présentés dans la même fenêtre
   const gardes = [];   // { p: piste, i: indice }
   for (const p of pistes) {
-    const e = p.e, a = debutReel * e.echelle, b = finReelle * e.echelle;
-    p.garde = [];
-    for (let i = 0; i < e.n; i++) {
-      if (p === ref ? i >= k && e.dts[i] < t1 : e.dts[i] >= a - 1e-9 && e.dts[i] < b) p.garde.push(i);
+    const e = p.e;
+    if (p !== ref) { p.garde = []; for (let i = 0; i < e.n; i++) { const t = p.pres(i); if (t >= debutReel - 1e-6 && t < finReelle) p.garde.push(i); } }
+    // nouvelle liste d'édition : édition vide = retard de cette piste sur le début, puis le passage lui-même
+    if (p.garde.length) {
+      const d0 = e.dts[p.garde[0]];
+      let minC = Infinity, debP = Infinity, finP = -Infinity;
+      for (const i of p.garde) {
+        minC = Math.min(minC, e.dts[i] - d0 + (e.cts ? e.cts[i] : 0));
+        debP = Math.min(debP, p.pres(i)); finP = Math.max(finP, p.pres(i) + e.durees[i] / e.echelle);
+      }
+      p.edition = { vide: Math.max(0, debP - debutReel), media: minC, duree: finP - debP };
     }
     for (const i of p.garde) gardes.push({ p, i, pos: e.positions[i], taille: e.tailles[i] });
   }
@@ -249,31 +287,39 @@ export async function preparerCoupe(L, tailleFichier, debutS, finS) {
       for (const i of p.garde) d += e.durees[i];
       dureesPiste.set(p, d);
     }
-    const dureeFilm = Math.max(...actives.map((p) => Math.round((dureesPiste.get(p) / p.e.echelle) * echelleFilm)));
+    // durée d'une piste dans le film = son retard (édition vide) + son passage présenté
+    const dureeFilm = Math.max(...actives.map((p) => Math.round((p.edition.vide + p.edition.duree) * echelleFilm)));
     return reconstruire(base, dureesPiste, dureeFilm);
   };
-  // moov réécrit : durées, liste d'édition, tables des échantillons gardés ; le reste (stsd, udta…) tel quel
+  // liste d'édition d'une piste : retard éventuel, puis le passage à partir de son premier instant de composition
+  const edts = (p) => {
+    const vide = Math.round(p.edition.vide * echelleFilm), duree = Math.max(1, Math.round(p.edition.duree * echelleFilm));
+    return boite("edts", pleine("elst", 0, 0, (x) => {
+      x.u32(vide > 0 ? 2 : 1);
+      if (vide > 0) { x.u32(vide); x.i32(-1); x.u32(0x00010000); }
+      x.u32(duree); x.i32(p.edition.media); x.u32(0x00010000);
+    }));
+  };
+  // moov réécrit : durées, liste d'édition, tables des échantillons gardés ; le reste (stsd, udta…) tel quel ;
+  // pistes non gardées et références entre pistes (tref) retirées
   const reconstruire = (base, dureesPiste, dureeFilm) => serialiser(moov, (n) => {
     if (n.type === "mvhd") return avecDuree(n, dureeFilm);
     if (n.type === "trak") {
       const p = actives.find((x) => x.trak === n);
-      if (!p) return null;   // piste sans échantillon dans la plage : retirée
-      const e = p.e, dPiste = dureesPiste.get(p), dFilm = Math.round((dPiste / e.echelle) * echelleFilm);
+      if (!p) return null;   // piste retirée, ou sans échantillon dans la plage
+      const e = p.e, dPiste = dureesPiste.get(p);
+      const dFilm = Math.round((p.edition.vide + p.edition.duree) * echelleFilm);
+      const aEdts = n.enfants.some((m) => m.type === "edts");
       return serialiser(n, (m) => {
-        if (m.type === "tkhd") return avecDuree(m, dFilm);
-        if (m.type === "mdhd") return avecDuree(m, dPiste);
-        if (m.type === "edts") {
-          const elst = m.enfants?.find((x) => x.type === "elst");
-          if (!elst) return null;
-          const c = elst.corps, w = dv(c), v1 = c[0] === 1, nb = u32(w, 4);
-          let media = 0;
-          for (let j = 0; j < nb; j++) {
-            const o = 8 + j * (v1 ? 20 : 12);
-            const mt = v1 ? w.getInt32(o + 8) * 2 ** 32 + w.getUint32(o + 12) : w.getInt32(o + 4);
-            if (mt >= 0) { media = mt; break; }
-          }
-          return boite("edts", pleine("elst", 0, 0, (x) => { x.u32(1); x.u32(dFilm); x.i32(media); x.u32(0x00010000); }));
+        if (m.type === "tkhd") {   // liste d'édition placée juste après tkhd si la piste n'en avait pas
+          if (aEdts) return avecDuree(m, dFilm);
+          const t = avecDuree(m, dFilm), x = edts(p), o = new Uint8Array(t.length + x.length);
+          o.set(t, 0); o.set(x, t.length);
+          return o;
         }
+        if (m.type === "edts") return edts(p);
+        if (m.type === "tref") return null;
+        if (m.type === "mdhd") return avecDuree(m, dPiste);
         if (m.type === "stbl") {
           const w = new Ecrivain();
           for (const s of m.enfants) if (!TABLES.has(s.type)) w.octets(s.brut);   // stsd et autres : tels quels

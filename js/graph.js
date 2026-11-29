@@ -160,8 +160,10 @@ export async function envoyerParSession(adresse, source, { comportement = "renam
         let r;
         try {
           // adresse d'envoi pré-autorisée : jamais de jeton (comme les adresses de téléchargement)
-          r = await fetch(url, { method: "PUT", headers: { "Content-Range": `bytes ${debut}-${fin - 1}/${taille}` }, body: morceau, signal: AbortSignal.timeout(120000) });
-        } catch (e) { if (essai < 3) { await attendre(3000 * (essai + 1)); continue; } throw e; }
+          const limite = AbortSignal.timeout(120000);
+          r = await fetch(url, { method: "PUT", headers: { "Content-Range": `bytes ${debut}-${fin - 1}/${taille}` }, body: morceau,
+            signal: signal ? AbortSignal.any([signal, limite]) : limite });
+        } catch (e) { if (!signal?.aborted && essai < 3) { await attendre(3000 * (essai + 1)); continue; } throw e; }
         if (SURCHARGE.has(r.status) && essai < 5) { await attendre(Math.min(60, +(r.headers.get("Retry-After") || 5)) * 1000); continue; }
         if (!r.ok) throw Object.assign(new Error(`OneDrive a refusé l'envoi (${r.status})`), { status: r.status });
         progres?.(fin, taille);

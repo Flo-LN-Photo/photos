@@ -92,6 +92,17 @@ export async function jeton() {
   return (await enCours).acces;
 }
 
+// Avant une action longue (suppression ou restauration d'un lot, préparation d'un album, coupe d'une vidéo, envoi
+// groupé) : la session doit être valable, sinon la redirection vers Microsoft interromprait l'action en cours (audit
+// M5, 2026-11-29). true = prête ; false = session expirée (l'appelant propose de se reconnecter, rien n'est commencé).
+export async function sessionPrete() {
+  const j = lire();
+  if (!j?.rafraichir) return false;
+  if (Date.now() < j.expire - 10 * 60000) return true;   // plus de 10 minutes de validité
+  try { await demanderJeton({ grant_type: "refresh_token", refresh_token: j.rafraichir }); return true; }
+  catch (e) { if (e.code === "invalid_grant" || e.code === "interaction_required") return false; throw e; }
+}
+
 // Jeton d'accès refusé par Graph (révoqué, horloge décalée…) : le prochain appel le renouvellera.
 export function oublierAcces() {
   const j = lire();
