@@ -80,6 +80,7 @@
 </aside>
 
 <div id="menu" hidden>
+  <button data-action="mise-a-jour" id="btn-mise-a-jour" class="principal" hidden>Mettre à jour l'application</button>
   <button data-action="synchroniser">Synchroniser maintenant</button>
   <button data-action="restaurer-suppression">Restaurer la dernière suppression</button>
   <button data-action="recharger-base">Recharger les données</button>
@@ -139,7 +140,7 @@
 <div id="envoi-lot" hidden>
   <div class="tete"><button id="btn-fermer-envoi-lot" class="icone" aria-label="Fermer">✕</button><b id="envoi-lot-titre">Envoyer</b><span></span></div>
   <div class="corps">
-    <p class="petit">Chaque photo est réduite et réencodée sur l'appareil, sans ses informations (avec la case cochée, son nom devient aussi neutre) ; les originaux dans OneDrive ne changent pas.</p>
+    <p class="petit" id="envoi-lot-explication">Les originaux dans OneDrive ne changent pas.</p>
     <div class="choix" id="envoi-lot-tailles"></div>
     <label><input id="envoi-lot-gps" type="checkbox" checked> Retirer la position GPS et les autres informations des photos</label>
     <p id="envoi-lot-info" class="petit"></p>

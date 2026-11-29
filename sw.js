@@ -1,45 +1,71 @@
 // Service worker : met en cache le code de l'application (jamais les photos ni les données) pour démarrer hors ligne.
-const VERSION = "pf-2026-11-28h";
+// Règle de cohérence (audit du 2026-11-28, N4) : une page est servie entièrement par une seule version du code.
+//  - Le cache d'une version n'est rempli qu'à l'installation de cette version (jamais pendant l'usage).
+//  - La décision « réseau ou cache » est prise une fois, au chargement de la page : si la page vient du cache (réseau
+//    absent ou trop lent, 3 s), tous ses fichiers viennent du même cache ; sinon tous du réseau.
+//  - Une nouvelle version s'installe en arrière-plan puis attend : l'application propose « Mettre à jour », qui
+//    l'active et recharge la page (jamais de changement de version au milieu d'un chargement).
+const VERSION = "pf-2026-11-29a";
+const RESSOURCES = "pf-ressources-v1";   // onnxruntime (15 Mo) : hors version, gardé d'une mise à jour à l'autre
 const FICHIERS = ["./", "index.html", "styles.css", "manifest.webmanifest", "icones/icone.svg", "icones/icone-192.png", "icones/icone-512.png",
   "js/app.js", "js/auth.js", "js/config.js", "js/graph.js", "js/donnees.js", "js/filtres.js", "js/miniatures.js", "js/stockage.js",
   "js/lieux.js", "js/envoi.js", "js/ecran-envoi.js", "js/suppression.js", "js/journal.js", "js/reconnaissance.js",
   "js/ecran-confirmer.js", "js/reduction.js", "js/visages.js", "js/carte.js", "lieux/villes.json.gz",
   "lib/leaflet/leaflet.js", "lib/leaflet/leaflet.css"];
-// onnxruntime-web (15 Mo) n'est pas préchargé : il est mis en cache à sa première utilisation (reconnaissance).
-// Les tuiles de la carte (autre site) ne passent jamais par ce service worker : rien n'est mis en cache par l'application.
-const DELAI_RESEAU = 3000;   // au-delà, la copie en cache sert (réseau faible) ; le réseau la remplace quand il répond
+// Les tuiles de la carte, Graph et les photos (autres sites) ne passent jamais par ce service worker.
+const DELAI_RESEAU = 3000;
+const VERSIONNES = new Set(FICHIERS.map((f) => new URL(f, self.registration.scope).href));
+const PAGE = new URL("index.html", self.registration.scope).href;
+const pagesEnCache = new Set();   // pages (clients) chargées depuis le cache : leurs fichiers aussi
 
 self.addEventListener("install", (e) => {
   // « reload » : jamais une copie périmée du cache HTTP (10 min sur GitHub Pages) sous le nouveau numéro de version
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FICHIERS.map((u) => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FICHIERS.map((u) => new Request(u, { cache: "reload" })))));
 });
-// Seules les anciennes versions du code sont effacées (« pf-AAAA-… ») : le cache des modèles de reconnaissance
-// (« pf-donnees-v1 », 210 Mo téléchargés une fois par appareil) doit survivre aux mises à jour.
+// Seules les anciennes versions du code sont effacées (« pf-AAAA-… ») : modèles de reconnaissance (« pf-donnees-v1 »)
+// et onnxruntime (« pf-ressources-v1 ») survivent aux mises à jour.
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys().then((cles) => Promise.all(cles.filter((k) => k !== VERSION && /^pf-\d{4}-/.test(k)).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
+self.addEventListener("message", (e) => { if (e.data?.type === "activer") self.skipWaiting(); });
 
-// Réseau d'abord, revalidé auprès du serveur (« no-cache » : un fichier inchangé coûte un aller-retour, sans mélange de
-// versions après une publication) ; la copie en cache sert hors ligne ou si le réseau tarde plus de 3 s.
-async function repondre(req) {
-  const url = new URL(req.url);
-  const cache = await caches.open(VERSION);
-  const enCache = await cache.match(req, { ignoreSearch: true });
-  const reseau = fetch(req, { cache: "no-cache" }).then(async (r) => {
-    if (r.ok && !url.search) {
-      // réponse inchangée (même ETag) : pas de réécriture (le wasm fait 15 Mo)
-      const memeVersion = enCache && r.headers.get("ETag") && enCache.headers.get("ETag") === r.headers.get("ETag");
-      if (!memeVersion) await cache.put(req, r.clone());
-    }
-    return r;
-  });
-  if (!enCache) return reseau.catch(async () => (await caches.match("index.html")) || Response.error());
-  const delai = new Promise((ok) => setTimeout(() => ok(enCache), DELAI_RESEAU));
-  return Promise.race([reseau.catch(() => enCache), delai]);
+const attendre = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+async function navigation(e) {
+  const enCache = await (await caches.open(VERSION)).match(PAGE);
+  const reseau = fetch(e.request, { cache: "no-cache" }).then((r) => (r.ok ? r : Promise.reject(new Error(String(r.status)))));
+  if (!enCache) return reseau.catch(() => Response.error());
+  const gagnant = await Promise.race([reseau.then((r) => ({ r, cache: false })).catch(() => ({ r: enCache, cache: true })),
+    attendre(DELAI_RESEAU).then(() => ({ r: enCache, cache: true }))]);
+  if (gagnant.cache && e.resultingClientId) pagesEnCache.add(e.resultingClientId);
+  return gagnant.r;
 }
+
+async function fichierVersionne(e) {
+  const cache = await caches.open(VERSION);
+  if (pagesEnCache.has(e.clientId)) return (await cache.match(e.request, { ignoreSearch: true })) || fetch(e.request);
+  try { return await fetch(e.request, { cache: "no-cache" }); }   // réseau, comme la page ; pas d'écriture au cache
+  catch { return (await cache.match(e.request, { ignoreSearch: true })) || Response.error(); }
+}
+
+async function ressource(e) {   // autres fichiers du site (onnxruntime) : réseau d'abord, copie gardée hors version
+  const url = new URL(e.request.url);
+  const cache = await caches.open(RESSOURCES);
+  const enCache = await cache.match(e.request, { ignoreSearch: true });
+  if (enCache && pagesEnCache.has(e.clientId)) return enCache;
+  try {
+    const r = await fetch(e.request, { cache: "no-cache" });
+    const meme = enCache && r.headers.get("ETag") && enCache.headers.get("ETag") === r.headers.get("ETag");
+    if (r.ok && !url.search && !meme) await cache.put(e.request, r.clone());
+    return r;
+  } catch { return enCache || Response.error(); }
+}
+
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
-  e.respondWith(repondre(e.request));
+  if (e.request.mode === "navigate") e.respondWith(navigation(e));
+  else if (VERSIONNES.has(url.origin + url.pathname)) e.respondWith(fichierVersionne(e));
+  else e.respondWith(ressource(e));
 });
