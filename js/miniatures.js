@@ -88,7 +88,7 @@ setInterval(() => { urls.clear(); grandes.clear(); }, 60 * 60 * 1000);
 // OneDrive donne une nouvelle adresse et l'image est retéléchargée). Aucune copie dans le stockage de l'appli : les
 // serveurs d'images de OneDrive ne le permettent pas (pas d'accès « CORS », vérifié le 2026-11-29).
 const FENETRE = 150, MAX_FOND = 4000, IMAGES_A_LA_FOIS = 4;
-let fondIds = [], fondDebut = 0, fondPos = 0, fondEnCours = false, fondPause = null, fondFaits = 0;
+let fondIds = [], fondDebut = 0, fondPos = 0, fondPause = null, fondFaits = 0;
 const fondVus = new Set();   // vignettes déjà préchargées pendant cette séance (jamais deux fois)
 const mobile = () => navigator.connection?.type === "cellular" || !!navigator.connection?.saveData;
 
@@ -97,7 +97,7 @@ const mobile = () => navigator.connection?.type === "cellular" || !!navigator.co
 export function prechargerGrille(photos, debut = 0) {
   fondIds = photos; fondDebut = Math.max(0, debut); fondPos = 0;
   clearTimeout(fondPause);
-  if (!fondEnCours) fondPause = setTimeout(etapeFond, 300);
+  fondPause = setTimeout(etapeFond, 300);
 }
 export const etatGrille = () => ({ prechargees: fondFaits, total: fondIds.length });
 
@@ -131,30 +131,40 @@ function chargerImage(u) {
   });
 }
 
-async function etapeFond() {
+// Plusieurs paquets à la fois (mesure du 2026-11-29 sur le vrai site : 2 s pour les adresses de 20 vignettes chez
+// OneDrive, 0,4 s pour les 20 images) : 3 en Wi-Fi, 1 en données mobiles.
+const dormir = (ms) => new Promise((ok) => setTimeout(ok, ms));
+let fondActifs = 0;
+function etapeFond() {
   clearTimeout(fondPause);
-  if (fondEnCours) return;
-  // les vignettes visibles d'abord ; rien en arrière-plan ; on attend que la grille soit calme
-  if (file.length || actifs || document.visibilityState !== "visible") { fondPause = setTimeout(etapeFond, 1000); return; }
-  const cles = suivantes(20);
-  if (!cles.length) return;
-  fondEnCours = true;
-  let pause = 50;
-  try {
-    const reps = await lot(cles.map((c) => { const [t, id] = c.split("|"); return `/me/drive/items/${id}/thumbnails?select=${t}`; }));
-    const adresses = [];
-    reps.forEach((r, k) => {
-      const t = cles[k].split("|")[0], id = cles[k].slice(t.length + 1);
-      const u = r ? r.value?.[0]?.[t]?.url || "" : null;
-      if (u === null) { fondVus.delete(id); return; }   // échec : retentée plus tard
-      if (!urls.has(cles[k])) urls.set(cles[k], u);
-      if (u) adresses.push(urls.get(cles[k]));
-    });
-    for (let i = 0; i < adresses.length; i += IMAGES_A_LA_FOIS) await Promise.all(adresses.slice(i, i + IMAGES_A_LA_FOIS).map(chargerImage));
-    fondFaits += adresses.length;
-    if (reps.every((r) => r === null)) pause = 30000;   // hors ligne ou OneDrive surchargé : on attend
-  } catch { pause = 30000; }
-  finally { fondEnCours = false; }
-  fondPause = setTimeout(etapeFond, pause);
+  const voulu = mobile() ? 1 : 3;
+  while (fondActifs < voulu) { fondActifs++; ouvrier().finally(() => { fondActifs--; }); }
 }
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && fondIds.length && !fondEnCours) etapeFond(); });
+async function ouvrier() {
+  for (;;) {
+    // les vignettes visibles d'abord ; rien en arrière-plan
+    while (file.length || actifs || document.visibilityState !== "visible") {
+      if (document.visibilityState !== "visible") return;   // reprise au retour au premier plan
+      await dormir(1000);
+    }
+    const cles = suivantes(20);
+    if (!cles.length) return;
+    let pause = 0;
+    try {
+      const reps = await lot(cles.map((c) => { const [t, id] = c.split("|"); return `/me/drive/items/${id}/thumbnails?select=${t}`; }));
+      const adresses = [];
+      reps.forEach((r, k) => {
+        const t = cles[k].split("|")[0], id = cles[k].slice(t.length + 1);
+        const u = r ? r.value?.[0]?.[t]?.url || "" : null;
+        if (u === null) { fondVus.delete(id); return; }   // échec : retentée plus tard
+        if (!urls.has(cles[k])) urls.set(cles[k], u);
+        if (u) adresses.push(urls.get(cles[k]));
+      });
+      for (let i = 0; i < adresses.length; i += IMAGES_A_LA_FOIS) await Promise.all(adresses.slice(i, i + IMAGES_A_LA_FOIS).map(chargerImage));
+      fondFaits += adresses.length;
+      if (reps.every((r) => r === null)) pause = 30000;   // hors ligne ou OneDrive surchargé : on attend
+    } catch { pause = 30000; }
+    if (pause) { fondPos = 0; await dormir(pause); }   // les échecs sont repris depuis le début de l'ordre
+  }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && fondIds.length) etapeFond(); });
