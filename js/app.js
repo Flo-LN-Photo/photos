@@ -26,6 +26,7 @@ import * as papiers from "./papiers.js";
 import * as musique from "./musique.js";
 import * as N from "./noms.js";
 import * as fiche from "./ecran-personne.js";
+import * as P from "./propositions.js";
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...enfants) => {
@@ -121,6 +122,8 @@ async function demarrer() {
   montrer("#appli");
   rafraichir();
   nomsPrets.then((ok) => { if (ok && N.appliquer()) { comptes = null; donneesChangees(); rafraichirFond(); } });
+  // noms proposés recalculés (propositions.js), partagés entre appareils
+  P.charger().then(() => { if (P.nombre()) { J.appliquer(); donneesChangees(); rafraichirFond(); } }).catch((e) => console.warn("propositions", e));
   // journal d'activité : ouverture, et nouvelle version du code si elle a changé depuis la dernière ouverture
   let versionVue = null;
   try { versionVue = localStorage.getItem("pf.versionVue"); localStorage.setItem("pf.versionVue", VERSION_APPLI); } catch { /* rien */ }
@@ -356,7 +359,7 @@ papiers.installer({ message, messageErreur, estOuvert: () => ongletEst("papiers"
 musique.installer({ message, messageErreur, estOuvert: () => ongletEst("musique"), ouvrirOnglet: (o) => ouvrirOnglet(o) });
 video.installer({ message, messageErreur, confirmer, synchroniser: () => synchroniserDiscret(), sessionPrete: sessionAvantAction });
 nommer.installer({ message, confirmer, nomsFrequents: () => (comptes ||= comptesPersonnes(criteres.auto)).slice(0, 8).map(([n]) => n),
-  apres: () => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond(); if (courantId) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); } if (fiche.ouverte()) { comptes = null; fiche.rafraichir(); } completerAjouts().catch((e) => console.warn("apprentissage", e)); } });
+  apres: () => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond(); if (courantId && !$("#visionneuse").hidden) photoModifiee = courantId; if (courantId) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); } if (fiche.ouverte()) { comptes = null; fiche.rafraichir(); } completerAjouts().catch((e) => console.warn("apprentissage", e)); } });
 $("#reglage-analyse").addEventListener("change", (e) => {
   try { localStorage.setItem("pf.analyse", e.target.value); } catch { /* rien */ }
   noter("reglage", `Analyse des nouvelles photos sur cet appareil : « ${e.target.value} »`);
@@ -1261,7 +1264,79 @@ $("#menu").addEventListener("click", async (e) => {
     donneesChangees(); montrer("#appli"); rafraichir(); synchroniserDiscret();
   }
   if (a === "deconnexion") seDeconnecterTout();
+  if (a === "reco-tout") recoTout();
 });
+
+// ------------------------------------------------------------------ recalcul des noms proposés (2026-11-29)
+// Les noms donnés enrichissent les exemples : on refait les propositions de tous les visages sans nom (menu ⋮), ou de
+// ceux d'une même soirée après avoir nommé des visages sur une photo (proposé en quittant cette photo).
+let recalculEnCours = false;
+async function recalculer(photos, { soiree = [], titre }) {
+  if (recalculEnCours) { message("Une mise à jour de la reconnaissance est déjà en cours."); return; }
+  recalculEnCours = true;
+  try {
+    message(`${titre} : préparation…`, null, null, 600000);
+    await R.preparerClassement((t) => { $("#toast-texte").textContent = `${titre} : ${t}`; });
+    const ids = new Set(photos.map((p) => p.id));
+    const visages = [];
+    const vu = new Set();
+    for (const p of photos) {
+      if (!(typeof p.c === "string" || p.c >= 0) || vu.has(p.c)) continue;   // une seule fois par contenu (copies)
+      vu.add(p.c);
+      for (const v of etat.visages.get(p.c) || []) if (!v.nom && !v.doublon && !v.ajout) visages.push({ cle: P.cleDe(v), v, p });
+    }
+    // nom proposé visible avant (niveau 1 « à confirmer » ou 2 « sûr ») ; comparé ensuite aux visages ACTUELS (la liste
+    // des visages peut être reconstruite pendant le calcul, par une synchronisation)
+    const visible = (v) => (v.auto && v.niveau >= 1 ? `${v.auto}|${v.niveau}` : "");
+    const avant = new Map(visages.map((x) => [x.cle, visible(x.v)]));
+    let dernier = 0;
+    const res = await R.reclasser(visages, { soiree, progres: (i, n) => {
+      if (Date.now() - dernier > 400) { dernier = Date.now(); $("#toast-texte").textContent = `${titre} : ${nf.format(i)} / ${nf.format(n)} visages…`; }
+    } });
+    P.ajouter(res);
+    J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond();
+    let changes = 0, nouveauxNoms = 0;
+    const actuels = new Map();
+    for (const vs of etat.visages.values()) for (const v of vs) actuels.set(P.cleDe(v), v);
+    for (const [cle, av] of avant) {
+      const v = actuels.get(cle);
+      if (!v || v.nom) continue;
+      const ap = visible(v);
+      if (ap !== av) { changes++; if (ap && !av) nouveauxNoms++; }
+    }
+    if (courantId && ids.has(courantId) && !$("#visionneuse").hidden) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); }
+    const bilan = `${nf.format(visages.length)} visages revus, ${nf.format(nouveauxNoms)} nouveaux noms proposés, ${nf.format(changes)} propositions changées en tout`;
+    noter("analyse", `${titre} : ${bilan} (${photos.length} photos)`);
+    await P.enregistrer().then(() => message(`${titre} : ${bilan}.`, null, null, 10000)).catch((e) => { console.warn("propositions", e); message("Résultat gardé sur cet appareil : il partira dans OneDrive au prochain essai (connexion ?).", null, null, 8000); });
+  } catch (e) {
+    console.warn("recalcul", e);
+    message(`${titre} impossible pour l'instant : ${messageErreur(e)}`);
+  } finally { recalculEnCours = false; }
+}
+async function recoTout() {
+  if (!(await confirmer({ titre: "Mettre à jour la reconnaissance sur toutes les photos ?", bouton: "Mettre à jour", danger: false,
+    texte: "Les visages sans nom sont comparés de nouveau à toutes les personnes connues, avec les noms donnés depuis. Quelques minutes sur PC, plus longtemps sur téléphone (gardez l'appli ouverte). "
+      + "Seuls les noms proposés changent : les noms donnés à la main ne sont jamais touchés." }))) return;
+  recalculer(etat.photos.filter((p) => p.ty === "i" && !p.q), { titre: "Reconnaissance (toutes les photos)" });
+}
+// Photos de la même soirée : même dossier, même appareil, prises à moins de 12 heures d'écart.
+function photosSoiree(p0) {
+  const t0 = Date.parse(p0.dt);
+  if (!p0.dt || Number.isNaN(t0)) return [];
+  return etat.photos.filter((p) => p.ty === "i" && !p.q && p.dos === p0.dos && (p.app || "") === (p0.app || "")
+    && p.dt && Math.abs(Date.parse(p.dt) - t0) <= 12 * 3600e3);
+}
+// Après avoir nommé des visages sur une photo, en la quittant : proposer la mise à jour de sa soirée (une fois par photo).
+let photoModifiee = null;
+function proposerSoiree() {
+  const p0 = photoModifiee && etat.parId.get(photoModifiee);
+  photoModifiee = null;
+  if (!p0) return;
+  const soiree = photosSoiree(p0);
+  if (soiree.length < 2) return;
+  message(`Vous avez nommé des visages sur cette photo. Mettre à jour la reconnaissance des ${nf.format(soiree.length)} photos de la même soirée ?`, "Mettre à jour",
+    () => recalculer(soiree, { soiree, titre: "Reconnaissance de la soirée" }), 15000);
+}
 // Déconnexion : efface de l'appareil la copie des données (liste, noms, empreintes des visages, modèles, réglages
 // locaux) et ferme la session Microsoft du navigateur. Rien n'est supprimé dans OneDrive.
 async function seDeconnecterTout(demander = true) {
@@ -1414,6 +1489,7 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   while (p && !pr && sens) { i += sens; p = vliste[i]; pr = p && d.props.get(p.id); }
   if (!p) return;
   if (!pr) { message("Cette photo n'est plus dans OneDrive."); return; }
+  if (photoModifiee && photoModifiee !== p.id) proposerSoiree();   // on quitte une photo où des visages ont été nommés
   courant = i;
   courantId = p.id;
   if ($("#visionneuse").hidden) history.pushState("panneau", "");
@@ -1553,6 +1629,7 @@ function placerCadres() {
 $("#vis-img").addEventListener("load", placerCadres);
 window.addEventListener("resize", placerCadres);
 function fermer() {
+  if (photoModifiee) proposerSoiree();
   $("#visionneuse").hidden = true; courant = -1; courantId = null;
   video.arreter(); video.fermerCoupe(); nommer.fermer();
   zoom.remettre(); zoomPhoto = null;

@@ -125,6 +125,7 @@ export async function preparer(progres = () => {}) {
 async function preparerReferences(progres = () => {}) {
   const e = await fichierGarde(`base/${etat.version}/empreintes.f16`, (r, t) => progres(`Visages connus : ${Math.round((100 * r) / t)} %`), etat.cree);
   const sig = signature();
+  embBrut = e;   // gardé pour relire l'empreinte d'un visage du catalogue (recalcul des noms proposés)
   construireReferences(depuisFloat16(e), await exemplesAppris());
   signatureRefs = sig;
   await confierReferences();
@@ -156,9 +157,78 @@ function signature() {
   return `${n}:${h}:${recents.map((x) => x.photo + x.k + x.nom).join("|")}:${ajouts.filter((a) => a.e).map((a) => a.cle + a.nom).join("|")}:${N.listeNonReconnus().join("|")}`;
 }
 export async function majReferences() {
-  if (!arcface || signature() === signatureRefs) return false;
+  if (!seuils || !embBrut || signature() === signatureRefs) return false;
   await preparerReferences();
   return true;
+}
+
+// ------------------------------------------------------------------ recalcul des noms proposés (2026-11-29)
+// Sans les modèles : seulement les empreintes déjà connues (catalogue, journaux des appareils) et les références à jour.
+let embBrut = null;
+export async function preparerClassement(progres = () => {}) {
+  if (!seuils) seuils = (await lireJsonAppli(`base/${etat.version}/seuils.json`)).donnees;
+  if (!refs || !embBrut) await preparerReferences(progres);
+  else await majReferences();
+}
+// Empreinte d'un visage : catalogue (ligne k de la base), photo récente (journaux), visage encadré à la main.
+function empreinteDe(v, emp, ajouts) {
+  if (v.k !== undefined && embBrut) return depuisFloat16(embBrut.subarray(v.k * 1024, v.k * 1024 + 1024));
+  if (v.ajout) { const a = ajouts.get(v.id); return a?.e ? deBase64(a.e) : null; }
+  const m = /^(.+)#(\d+)$/.exec(String(v.id));
+  if (!m) return null;
+  const b = J.empreinteRecente(m[1], +m[2], emp);
+  return b ? deBase64(b) : null;
+}
+const NIVEAU = { sur: 2, confirmer: 1 };
+// visages : [{ cle, v, p }] (sans nom donné à la main) ; soiree : photos dont les visages nommés à la main comptent
+// davantage (même soirée, même appareil : mêmes personnes, mêmes vêtements, même lumière).
+// -> Map clé -> [nom, niveau, score]. Un nom « sûr » d'avant n'est remplacé que par un autre « sûr ».
+export async function reclasser(visages, { soiree = [], progres = () => {}, arret = () => false } = {}) {
+  await preparerClassement();
+  const emp = await J.empreintes().catch(() => new Map());
+  const ajouts = new Map(J.exemples().ajouts.map((a) => [a.cle, a]));
+  const reel = (n) => !!n && !etat.speciaux.has(n) && !n.startsWith("__");
+  // visages nommés à la main de la soirée (exemples proches)
+  const proches = [];
+  for (const p of soiree) for (const v of etat.visages.get(p.c) || []) {
+    if (!reel(v.nom)) continue;
+    const e = empreinteDe(v, emp, ajouts);
+    if (e) proches.push([v.nom, e]);
+  }
+  // une personne n'apparaît qu'une fois par photo : les noms déjà donnés à la main sur la photo sont écartés
+  const nommesSur = new Map();
+  for (const { p } of visages) if (!nommesSur.has(p.id)) nommesSur.set(p.id, new Set((etat.visages.get(p.c) || []).filter((v) => reel(v.nom)).map((v) => v.nom)));
+  const sortie = new Map(), parPhoto = new Map();
+  let i = 0;
+  for (const x of visages) {
+    if (arret()) break;
+    progres(++i, visages.length);
+    const e = empreinteDe(x.v, emp, ajouts);
+    if (!e) continue;
+    let classement = await classerQuelquePart(e, enAnnees(x.p.dt));
+    if (proches.length) {
+      const bonus = new Map();
+      for (const [nom, r] of proches) { const s = V.cosinus(e, r) - 0.03; if (s > (bonus.get(nom) ?? -1)) bonus.set(nom, s); }
+      classement = classement.map(([n, s]) => [n, Math.max(s, bonus.get(n) ?? -1)]).sort((a, b) => b[1] - a[1]);
+    }
+    const exclus = nommesSur.get(x.p.id);
+    if (exclus.size) classement = classement.filter(([n]) => !exclus.has(n));
+    const d = decider(classement, Math.min(x.v.b[2], x.v.b[3]) * 640);
+    const res = { cle: x.cle, nom: d.auto, niveau: NIVEAU[d.niveau] || 0, score: d.score, ancien: x.v.niveau };
+    if (!parPhoto.has(x.p.id)) parPhoto.set(x.p.id, []);
+    parPhoto.get(x.p.id).push(res);
+  }
+  for (const liste of parPhoto.values()) {
+    const vus = new Set();
+    for (const r of liste.filter((y) => y.niveau === 2).sort((a, b) => b.score - a.score)) {
+      if (vus.has(r.nom)) r.niveau = 1; else vus.add(r.nom);
+    }
+    for (const r of liste) {
+      if (r.ancien === 2 && r.niveau < 2) continue;   // un « sûr » d'avant reste, sauf nouveau « sûr »
+      sortie.set(r.cle, [r.nom, r.niveau, r.score]);
+    }
+  }
+  return sortie;
 }
 
 // Empreinte d'un visage encadré à la main : la zone (agrandie autour du cadre) est relue par YuNet, plus finement que

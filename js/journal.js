@@ -5,6 +5,7 @@
 import { graph, ecrireFichierAppli, lireJsonAppli } from "./graph.js";
 import { etat } from "./donnees.js";
 import * as N from "./noms.js";
+import * as P from "./propositions.js";
 
 const APPAREIL = (() => {
   try {
@@ -195,6 +196,7 @@ export const decisionDe = (cle) => { const d = fusion.decisions[cle]; return d &
 // catalogue : son entrée de journal est ignorée.
 export function appliquer() {
   appliquerJournaux();
+  P.appliquer();   // noms proposés recalculés (propositions.js)
   N.appliquer();   // renommages et réunions de noms (noms.js), toujours en dernier
 }
 function appliquerJournaux() {
@@ -272,7 +274,14 @@ export function exemples() {
   }
   return { recents, ajouts };
 }
-export const ajoutsSansEmpreinte = () => exemples().ajouts.filter((x) => x.e === undefined);
+// empreinte (base64) du visage n d'une photo récente : celle de l'analyse retenue, ou le fichier d'empreintes
+export function empreinteRecente(photo, n, emp) {
+  const a = fusion.photos[photo];
+  if (!a || !a.visages[n]) return null;
+  const l = emp?.get(photo);
+  return a.visages[n].e || (l && l.length === a.visages.length ? l[n] : null);
+}
+export const ajoutsSansEmpreinte =() => exemples().ajouts.filter((x) => x.e === undefined);
 // empreinte calculée pour un visage ajouté (null : rien de lisible) ; date à peine plus récente pour que les autres
 // appareils la reprennent, sans passer devant une vraie décision prise ensuite
 export function completerEmpreinte(cle, e) {
