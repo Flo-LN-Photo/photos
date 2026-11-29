@@ -207,7 +207,7 @@ const dateFr = (d) => (/^\d{4}-\d\d-\d\d/.test(d) ? new Date(d.slice(0, 10) + "T
 
 // Un essai de lecture de l'index au plus toutes les 10 minutes, réussi ou non (audit L, important : pas de boucle de
 // requêtes quand l'index manque ou que le réseau est coupé) ; après un échec sans copie, « Réessayer ».
-let tenteLe = 0;
+let tenteLe = 0, affiche = null;   // affiche : document dont le contenu est à l'écran
 export function afficher() {
   const zone = $("#vue-papiers");
   if (!chargement && Date.now() - tenteLe > RELIRE_INDEX) {
@@ -220,6 +220,10 @@ export function afficher() {
       erreurIndex && !chargement ? el("button", { class: "marge", onclick: () => { tenteLe = 0; erreurIndex = null; afficher(); } }, "Réessayer") : null);
     return;
   }
+  // retour sur l'onglet avec un document déjà affiché : rien à refaire (avant le 2026-11-29, il était retéléchargé et
+  // noté une seconde fois « Document ouvert » dans le journal d'activité)
+  if (ouvert && affiche === ouvert && btnEpingle && zone.contains(btnEpingle)) { majEpingle(); return; }
+  affiche = ouvert;
   if (ouvert) afficherDocument(zone); else afficherListe();
 }
 

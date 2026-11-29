@@ -216,7 +216,34 @@ async function noterEchec(p) {   // une fois par session et par photo
   echecsParPhoto[p.id] = (echecsParPhoto[p.id] || 0) + 1;
   await cache.ecrire("echecsAnalyse", echecsParPhoto);
 }
+// Deux onglets du même appareil n'analysent jamais en même temps (journal d'activité du 2026-11-29 : deux onglets
+// rechargés ensemble par une mise à jour analysaient les mêmes 23 photos). Verrou du navigateur : le second onglet
+// attend, relit les journaux quand le premier a fini, et ne fait que ce qui reste.
+const VERROU_ANALYSE = "pf-analyse-visages";
+let attenteVerrou = false;
 async function analyseFond() {
+  if (analyseEnCours || attenteVerrou || !journauxLus || arretAnalyse) return;
+  if (!navigator.locks?.request) return analyseFondSeul();
+  attenteVerrou = true;
+  try {
+    const libre = await navigator.locks.request(VERROU_ANALYSE, { ifAvailable: true }, async (v) => {
+      if (!v) return false;
+      attenteVerrou = false;
+      await analyseFondSeul();
+      return true;
+    });
+    if (libre) return;
+    etatAnalyse("Analyse des visages en cours dans un autre onglet de cet appareil.");
+    await navigator.locks.request(VERROU_ANALYSE, async () => {
+      attenteVerrou = false;
+      if (arretAnalyse) return;
+      await J.charger().catch((e) => console.warn("journaux de reconnaissance", e));
+      J.appliquer(); donneesChangees(); majConfirmer();
+      await analyseFondSeul();
+    });
+  } finally { attenteVerrou = false; }
+}
+async function analyseFondSeul() {
   if (analyseEnCours || !journauxLus || arretAnalyse) return;
   const pause = conditionsAnalyse();
   if (pause) { etatAnalyse(pause); return; }
@@ -641,8 +668,10 @@ function confirmer({ titre, texte, bouton, image = null, saisie = null, danger =
   d.showModal();
   if (saisie) champ.focus();
   return new Promise((ok) => {
-    const fin = (v) => { d.close(); oui.onclick = $("#conf-non").onclick = champ.oninput = null; ok(v); };
+    const fin = (v) => { d.close(); oui.onclick = $("#conf-non").onclick = champ.oninput = d.onkeydown = null; ok(v); };
     oui.onclick = () => fin(true);
+    // suppression au clavier : Suppr une seconde fois vaut « Mettre à la corbeille » (sauf si un nombre est à taper)
+    d.onkeydown = (e) => { if (e.key === "Delete" && !saisie && !e.repeat && !oui.disabled) { e.preventDefault(); e.stopPropagation(); fin(true); } };   // stop : sinon la visionneuse reçoit aussi la touche et redemande pour la photo suivante
     $("#conf-non").onclick = () => fin(false);
     d.oncancel = () => fin(false);
   });
@@ -1356,6 +1385,7 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   if (petite) img.src = petite;
   $("#btn-album-vis").classList.toggle("actif", albums.contient(p.id));
   $("#vis-visages").replaceChildren();
+  nomSurligne = null; $("#vis-visages").classList.remove("seul");
   // visages
   const vis = typeof p.c === "string" || p.c >= 0 ? etat.visages.get(p.c) || [] : [];
   // cadres : nom donné (trait plein), proposé (pointillés, « ? » : sûr ; « ?? » : à confirmer) ; toucher un cadre pour
@@ -1370,6 +1400,7 @@ async function ouvrir(i, sens = 0, garderListe = false) {
       title: "Nommer ou corriger ce visage" },
     nom ? el("span", {}, nom + (auto ? (v.niveau < 2 ? " ??" : " ?") : "")) : null);
     c.addEventListener("click", (e) => { e.stopPropagation(); nommer.ouvrir(p, v); });
+    if (nom) c.dataset.nom = nom;
     return c;
   }));
   $("#vis-visages").hidden = !cadres || p.ty === "v";
@@ -1387,7 +1418,7 @@ async function ouvrir(i, sens = 0, garderListe = false) {
     else if (!p.cat) reco = "Aucun visage trouvé sur cette photo.";
   }
   $("#vis-infos").replaceChildren(...[
-    noms.length ? el("p", { class: "noms" }, ...noms.map((n) => el("button", { class: "puce", onclick: () => { retour(); criteres.noms = [n]; rafraichir(); } }, n))) : null,
+    noms.length ? el("p", { class: "noms" }, ...noms.map(puceNom)) : null,
     reco ? el("p", { class: "petit vis-reco" }, reco) : null,
     video.coupable(p) ? el("p", {}, el("button", { onclick: () => video.ouvrirCoupe(p) }, "Couper la vidéo…")) : null,
     visSource === "album" && albums.albumOuvert() ? el("p", {}, el("button", { onclick: () => {
@@ -1412,6 +1443,44 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   if (p.ty === "v") { video.lire(p, img); return; }   // lecteur intégré (la vignette reste en attendant)
   const u = await mini.adresse(p.id, TAILLE_VISIONNEUSE).catch(() => "");   // échec : la vignette déjà affichée reste
   if (courantId === p.id && u) img.src = u;   // toujours la photo affichée (identifiant), jamais une préchargée voisine
+}
+// Nom sous la photo (demande du 2026-11-29) : à la souris, le survoler encadre le visage de la personne ; au
+// téléphone, un premier appui l'encadre, un second (sur le nom déjà encadré) montre toutes ses photos, comme le clic
+// à la souris. L'encadré apparaît même quand les cadres sont masqués (bouton des visages).
+let nomSurligne = null;
+function surligner(nom) {
+  nomSurligne = nom;
+  const o = $("#vis-visages");
+  let trouve = false;
+  for (const c of o.querySelectorAll(".cadre")) {
+    const oui = !!nom && c.dataset.nom === nom;
+    c.classList.toggle("surligne", oui);
+    trouve ||= oui;
+  }
+  o.classList.toggle("seul", !!nom && trouve && !cadres);   // cadres masqués : seul le visage désigné apparaît
+  o.hidden = $("#vis-img").hidden || (!cadres && !(nom && trouve));
+  for (const b of $("#vis-infos").querySelectorAll(".noms .puce")) b.classList.toggle("actif", !!nom && b.dataset.nom === nom);
+  return trouve;
+}
+function puceNom(n) {
+  let pointeur = "mouse";
+  const b = el("button", { class: "puce", title: "Survoler : voir son visage · cliquer : toutes ses photos" }, n);
+  b.dataset.nom = n;
+  b.addEventListener("pointerdown", (e) => { pointeur = e.pointerType; });
+  b.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") surligner(n); });
+  b.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse" && nomSurligne === n) surligner(null); });
+  b.addEventListener("focus", () => { if (b.matches(":focus-visible")) surligner(n); });   // clavier seulement (pas l'appui au doigt)
+  b.addEventListener("blur", () => { if (nomSurligne === n) surligner(null); });
+  b.addEventListener("click", () => {
+    if (pointeur !== "mouse" && nomSurligne !== n) {   // toucher : d'abord l'encadré
+      if (!surligner(n)) message(`Le visage de ${n} n'est pas repéré sur cette photo.`, null, null, 2500);
+      else message("Touchez encore le nom pour voir toutes ses photos.", null, null, 2500);
+      return;
+    }
+    surligner(null);
+    retour(); criteres.noms = [n]; rafraichir();
+  });
+  return b;
 }
 async function ouvrirOneDrive(id) {
   try {
@@ -1487,8 +1556,19 @@ $("#btn-album-sel").addEventListener("click", () => albums.choisir(choisiesVisib
 $("#vis-prec").addEventListener("click", () => courant > 0 && ouvrir(courant - 1, -1, true));
 $("#vis-suiv").addEventListener("click", () => courant >= 0 && courant < vliste.length - 1 && ouvrir(courant + 1, 1, true));
 document.addEventListener("keydown", (e) => {
+  // jamais pendant la saisie d'un texte (nom d'un visage…) ni quand une fenêtre (confirmation…) est ouverte
+  const saisie = e.target.closest?.("input, textarea, select, [contenteditable]");
+  const fenetre = document.querySelector("dialog[open]");
+  // touche Suppr (demande du 2026-11-29) : met à la corbeille la photo affichée, ou la sélection dans la grille ;
+  // la confirmation habituelle s'ouvre (Suppr une 2e fois ou « Mettre à la corbeille » pour valider, Échap pour annuler)
+  if (e.key === "Delete" && !saisie && !fenetre && !e.repeat) {
+    if (!$("#visionneuse").hidden) { if (!envoi.ouvert() && !$("#btn-supprimer-vis").disabled) { e.preventDefault(); $("#btn-supprimer-vis").click(); } }
+    else if (!$("#appli").hidden && selection.size && !$("#btn-supprimer-sel").disabled) { e.preventDefault(); $("#btn-supprimer-sel").click(); }
+    return;
+  }
   if ($("#visionneuse").hidden) return;
   if (envoi.ouvert()) { if (e.key === "Escape") retour(); return; }
+  if (saisie || fenetre) return;
   if (e.key === "Escape") retour();
   if (e.key === "ArrowLeft") $("#vis-prec").click();
   if (e.key === "ArrowRight") $("#vis-suiv").click();
