@@ -20,6 +20,8 @@ import * as video from "./video.js";
 import * as nommer from "./ecran-nommer.js";
 import * as zoom from "./zoom.js";
 import { noter, VERSION_APPLI, arreter as arreterActivite } from "./activite.js";
+import { precharger, nombreDevant, TAILLE_VISIONNEUSE } from "./prechargement.js";
+import { idsDePlage } from "./plage.js";
 
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...enfants) => {
@@ -529,14 +531,14 @@ function basculerChoix(id) {
 // Plage (demande du 2026-11-29) : toutes les photos VISIBLES (filtres actifs) entre la dernière photo choisie et
 // celle-ci, ajoutées à la sélection.
 function choisirPlage(id) {
-  const a = liste.findIndex((p) => p.id === dernierChoix), b = liste.findIndex((p) => p.id === id);
-  if (a < 0 || b < 0) { basculerChoix(id); return; }
+  const ids = idsDePlage(liste, dernierChoix, id);
+  if (!ids) { basculerChoix(id); return; }
   const avant = selection.size;
-  for (let k = Math.min(a, b); k <= Math.max(a, b); k++) selection.add(liste[k].id);
+  for (const x of ids) selection.add(x);
   dernierChoix = id;
   if (!modeSelection) entrerSelection();
   majSelection();
-  message(`${pluriel(selection.size - avant, "photo ajoutée", "photos ajoutées")} (plage de ${nf.format(Math.abs(b - a) + 1)}).`, null, null, 2500);
+  message(`${pluriel(selection.size - avant, "photo ajoutée", "photos ajoutées")} (plage de ${nf.format(ids.length)}).`, null, null, 2500);
 }
 
 // Glisser après l'appui long (téléphone) : les photos entre la première et celle sous le doigt sont choisies ; près du
@@ -691,11 +693,12 @@ async function oublierRestaurees(date, restaurees) {
   await cache.ecrire("suppressions", liste0);
 }
 
-async function supprimer(ids) {
-  if (!ids.length || operationEnCours) return false;
+// Confirmation (règles de l'audit : vignette et nom pour une photo, nombre à taper au-delà de 50) ; instantanée : la
+// vignette affichée est déjà en mémoire.
+function confirmerSuppression(ids) {
   const n = ids.length;
   const p0 = n === 1 ? etat.parId.get(ids[0]) : null;
-  const ok = await confirmer({
+  return confirmer({
     titre: n > 1 ? `Mettre ${nf.format(n)} photos à la corbeille ?` : "Mettre cette photo à la corbeille ?",
     texte: (visSource === "album" && !$("#visionneuse").hidden   // audit I8 : ne pas confondre avec « retirer de l'album »
       ? "Attention : ceci supprime la photo d'origine de OneDrive, pas seulement de l'album (pour la sortir de l'album seulement : « Retirer de l'album », sous la photo). " : "")
@@ -707,6 +710,11 @@ async function supprimer(ids) {
     image: p0 ? mini.connue(p0.id) || null : null,
     saisie: n > SEUIL_LOT ? String(n) : null,
   });
+}
+async function supprimer(ids) {
+  if (!ids.length || operationEnCours) return false;
+  const n = ids.length;
+  const ok = await confirmerSuppression(ids);
   if (!ok || !(await sessionAvantAction())) return false;
   bloquer(true);
   try {
@@ -773,16 +781,51 @@ const choisiesVisibles = () => liste.filter((p) => selection.has(p.id));
 $("#btn-supprimer-sel").addEventListener("click", async () => {
   if (await supprimer(choisiesVisibles().map((p) => p.id))) retour();   // quitte la sélection
 });
+// Suppression depuis la visionneuse, sans attente (demande du 2026-11-29) : après la confirmation, la photo disparaît
+// aussitôt et la suivante s'affiche ; l'appel à OneDrive part dans une file, en arrière-plan, une photo après l'autre.
+// Réussite : « Annuler » (restauration) ; échec : la photo revient à sa place, avec un message. La photo visée est
+// toujours désignée par son identifiant (audit B1) ; la retirer de la copie locale passe par retirer(), qui s'accorde
+// avec une synchronisation en cours (audit N5).
+const enSuppression = new Set();   // photos masquées en attendant la réponse de OneDrive
+let fileSuppressions = Promise.resolve();
 $("#btn-supprimer-vis").addEventListener("click", async () => {
   const p = courantId && etat.parId.get(courantId);
   if (!p) { message("Cette photo n'est plus dans OneDrive."); return; }
-  const i = vliste.findIndex((x) => x.id === courantId);
-  const suivante = vliste[i + 1]?.id ?? vliste[i - 1]?.id ?? null;   // photo à montrer ensuite
-  if (!(await supprimer([p.id]))) return;
-  if (visSource === "album") vliste = vliste.filter((x) => x.id !== p.id && etat.parId.has(x.id));
+  if (!(await confirmerSuppression([p.id])) || !(await sessionAvantAction())) return;
+  if (courantId !== p.id && !$("#visionneuse").hidden) return;   // la visionneuse a changé de photo entre-temps : rien
+  // 1) tout de suite : la photo sort de la visionneuse et de la grille, la suivante s'affiche
+  const i = vliste.findIndex((x) => x.id === p.id);
+  const suivante = vliste[i + 1]?.id ?? vliste[i - 1]?.id ?? null;
+  enSuppression.add(p.id);
+  vliste = vliste.filter((x) => x.id !== p.id);
+  if (visSource === "grille") liste = liste.filter((x) => x.id !== p.id);
+  rafraichirEnAttente = true;   // la grille se remet à jour à la fermeture de la visionneuse
   const j = suivante ? vliste.findIndex((x) => x.id === suivante) : -1;
   if (j >= 0) ouvrir(j, 0, true); else retour();
+  message(`« ${p.nom} » : mise à la corbeille…`, null, null, 4000);
+  // 2) en arrière-plan, dans l'ordre : OneDrive, puis la copie locale
+  fileSuppressions = fileSuppressions.then(() => supprimerEnFond(p)).catch((e) => console.warn("suppression", e));
 });
+async function supprimerEnFond(p) {
+  let r;
+  try { r = await mettreALaCorbeille([p.id]); }
+  catch (e) { r = { ok: [], echecs: [], nonTentes: [p.id], erreur: e }; }
+  if (r.ok.length) {
+    const date = await noterSuppression(r.ok);
+    await retirer(r.ok);   // copie locale (s'accorde avec une synchronisation en cours)
+    enSuppression.delete(p.id);
+    donneesChangees(); rafraichirFond();
+    noter("suppression", `« ${p.nom} » mise à la corbeille de OneDrive (visionneuse)`, { photos: r.ok });
+    message(`« ${p.nom} » mise à la corbeille.`, "Annuler", () => restaurerPhotos(r.ok, date), 30000);
+    return;
+  }
+  // échec : la photo revient (grille, et visionneuse à la prochaine ouverture)
+  enSuppression.delete(p.id);
+  donneesChangees(); rafraichirFond();
+  noter("erreur", `Suppression de « ${p.nom} » impossible : ${messageErreur(r.erreur || { status: 0 })}`, { photos: [p.id] });
+  message(`« ${p.nom} » n'a pas pu être mise à la corbeille (${r.echecs.length ? "refusée par OneDrive" : messageErreur(r.erreur)}) : elle est revenue à sa place.`,
+    "Réessayer", () => { enSuppression.add(p.id); rafraichirFond(); fileSuppressions = fileSuppressions.then(() => supprimerEnFond(p)); }, 15000);
+}
 $("#btn-envoyer-sel").addEventListener("click", () => envoi.ouvrirEnvoiLot(choisiesVisibles()));
 
 let attenteDessin = false;
@@ -800,6 +843,8 @@ function allerA(i) { const l = lignes.find((L) => !L.titre && L.debut <= i && i 
 function rafraichir(garderPosition = false) {
   const pos = garderPosition ? conteneur.scrollTop : 0;
   liste = filtrer(criteres);
+  // photos en cours de mise à la corbeille depuis la visionneuse : déjà masquées (suppression sans attente)
+  if (enSuppression.size) liste = liste.filter((p) => !enSuppression.has(p.id));
   // la sélection ne garde que des photos visibles (un filtre changé en cours de sélection les retire)
   if (selection.size) {
     const visibles = new Set(liste.map((p) => p.id));
@@ -1344,9 +1389,14 @@ async function ouvrir(i, sens = 0, garderListe = false) {
     lieu ? el("p", { class: "petit" }, `Lieu : ${libelle(lieu)} (${p.lat.toFixed(4)}, ${p.lon.toFixed(4)})`) : null,
     el("p", {}, el("button", { onclick: () => ouvrirOneDrive(p.id) }, p.ty === "v" ? "Lire dans OneDrive" : "Ouvrir dans OneDrive")),
   ].filter(Boolean));
+  // photos voisines préchargées (5 devant dans le sens du défilement, 1 derrière ; 2 devant en données mobiles)
+  const sensVu = sens || 1, voisines = [];
+  for (let k = 1; k <= nombreDevant(); k++) voisines.push(vliste[i + sensVu * k]);
+  voisines.push(vliste[i - sensVu]);
+  precharger(voisines.filter((x) => x && x.ty === "i" && x.id !== p.id).map((x) => x.id));
   if (p.ty === "v") { video.lire(p, img); return; }   // lecteur intégré (la vignette reste en attendant)
-  const u = await mini.adresse(p.id, "c1600x1600").catch(() => "");   // échec : la vignette déjà affichée reste
-  if (courantId === p.id && u) img.src = u;
+  const u = await mini.adresse(p.id, TAILLE_VISIONNEUSE).catch(() => "");   // échec : la vignette déjà affichée reste
+  if (courantId === p.id && u) img.src = u;   // toujours la photo affichée (identifiant), jamais une préchargée voisine
 }
 async function ouvrirOneDrive(id) {
   try {
@@ -1364,6 +1414,7 @@ function fermer() {
   $("#visionneuse").hidden = true; courant = -1; courantId = null;
   video.arreter(); video.fermerCoupe(); nommer.fermer();
   zoom.remettre(); zoomPhoto = null;
+  precharger([]);   // visionneuse fermée : préchargements abandonnés, images libérées
   if (visSource === "album") albums.apresVisionneuse();
 }
 // Visionneuse, filtres, menu, sélection et onglets autres que Photos occupent une entrée d'historique : le bouton
