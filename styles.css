@@ -154,6 +154,13 @@ select.puce-filtre { appearance: none; -webkit-appearance: none; padding-right: 
 .fiche-badge { position: absolute; left: 4px; bottom: 4px; background: rgba(0,0,0,.6); color: #fff; font-size: 12px; padding: 0 5px; border-radius: 6px; }
 .fiche-crayon { position: absolute; right: 3px; top: 3px; min-width: 30px; min-height: 30px; padding: 0; border-radius: 50%; background: rgba(255,255,255,.9); color: #000; font-size: 15px; z-index: 1; }
 .fiche-renommer summary { cursor: pointer; padding: 8px 0; }
+.fiche-actions input { flex: 1 1 140px; min-width: 0; font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--trait); background: var(--fond); color: inherit; }
+/* groupes de visages sans nom */
+.groupes { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; padding: 0 12px 16px; }
+.groupe { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 8px; text-align: center; }
+.groupe-apercu { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
+.groupe-apercu canvas { width: 100%; aspect-ratio: 1; border-radius: 6px; background: var(--trait); display: block; }
+.groupe small { color: var(--doux); }
 .evenements { display: flex; flex-direction: column; padding: 8px 12px 16px; gap: 6px; }
 .evenement { display: flex; justify-content: space-between; gap: 12px; text-align: left; }
 
