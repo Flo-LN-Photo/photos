@@ -186,7 +186,16 @@ select { width: 100%; }
 #etat-analyse:empty { display: none; }
 /* sélection dans la mosaïque */
 #barre-selection { display: flex; align-items: center; gap: 8px; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top)); background: var(--puce); }
-#nb-selection { flex: 1; font-weight: 600; }
+#nb-selection { flex: 1; font-weight: 600; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* actions de la sélection : icône + libellé ; au téléphone étroit, icône seule (la barre tient entière à 360 px) */
+.action-sel { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; min-width: 44px; justify-content: center; padding: 8px 12px; flex: none; }
+@media (max-width: 479px) {
+  #barre-selection { gap: 6px; padding-left: 4px; padding-right: 8px; }
+  .action-sel span { display: none; }
+  .action-sel { padding: 8px 10px; }
+  #nb-selection { font-size: 14px; }
+}
+.vignette.plage { outline: 3px dashed var(--accent); outline-offset: -3px; }
 button.danger { background: #c62828; border-color: #c62828; color: #fff; }
 .vignette .coche { position: absolute; left: 6px; top: 6px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff;
   background: rgba(0,0,0,.25); box-shadow: 0 0 3px rgba(0,0,0,.6); display: none; }

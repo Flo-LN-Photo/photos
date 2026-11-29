@@ -53,9 +53,12 @@
   <div id="barre-selection" hidden>
     <button id="btn-fin-selection" class="icone" aria-label="Terminer la sélection">✕</button>
     <span id="nb-selection"></span>
-    <button id="btn-album-sel">Album</button>
-    <button id="btn-envoyer-sel">Envoyer</button>
-    <button id="btn-supprimer-sel" class="danger">Supprimer</button>
+    <button id="btn-album-sel" class="action-sel" title="Ajouter à un album" aria-label="Ajouter à un album">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round"/></svg><span>Album</span></button>
+    <button id="btn-envoyer-sel" class="action-sel" title="Envoyer" aria-label="Envoyer">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5M5 14v5h14v-5" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Envoyer</span></button>
+    <button id="btn-supprimer-sel" class="danger action-sel" title="Mettre à la corbeille" aria-label="Mettre à la corbeille">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Supprimer</span></button>
   </div>
   <div id="bandeau" role="toolbar" aria-label="Filtres principaux"></div>
   <div id="resume" aria-live="polite"></div>
