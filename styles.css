@@ -260,6 +260,11 @@ button.danger { background: #c62828; border-color: #c62828; color: #fff; }
 #nommer .pied { display: flex; justify-content: flex-end; margin-top: 12px; }
 #vis-video { max-width: 100%; max-height: 100%; display: block; background: #000; }
 .cadre span { font-size: 13px; font-weight: 600; }
+/* visage désigné par son nom sous la photo (survol à la souris, appui au téléphone) */
+#vis-visages .cadre.surligne { border: 3px solid #ffd76a; border-style: solid; box-shadow: 0 0 0 2px rgba(0,0,0,.55), 0 0 18px rgba(255,215,106,.8); z-index: 1; }
+#vis-visages .cadre.surligne span { background: #ffd76a; color: #000; }
+#vis-visages.seul .cadre:not(.surligne) { display: none; }
+#vis-infos .puce.actif { background: #ffd76a; color: #000; }
 .vis-reco { color: #ffd76a !important; }
 /* coupe d'une vidéo */
 #coupe { background: #111; color: #eee; padding: 8px 16px; display: flex; flex-direction: column; gap: 6px; }
