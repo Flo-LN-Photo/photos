@@ -87,10 +87,23 @@ export function ajouterAnalyse(id, visages) {
   modifie = true;
 }
 
+// Visages ajoutés à la main (demande du 2026-11-29 : tracer un cadre autour d'un visage que la détection a manqué) :
+// décision « aj:<photo>:<repère> » qui porte aussi le cadre « b » ([x, y, l, h], fractions de l'image). Même fusion que
+// les autres décisions ; nom null = cadre retiré. Le cadre tracé attend ici (brouillon) que le nom soit choisi : rien
+// n'est écrit si on renonce.
+const brouillons = new Map();
+export function preparerAjout(photo, b) {
+  const cle = `aj:${photo}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  brouillons.set(cle, b.map((x) => Math.round(x * 10000) / 10000));
+  return cle;
+}
+
 // nom : un nom, "__inconnu__", "__ignore__", ou null pour annuler une décision.
 export function decider(cle, nom) {
   const a = cle.includes("#") ? fusion.photos[cle.split("#")[0]]?.date : undefined;   // analyse visée (voir fusionner)
-  mien.decisions[cle] = { nom, date: new Date().toISOString(), ...(a ? { a } : {}) };
+  const b = fusion.decisions[cle]?.b || brouillons.get(cle);   // cadre d'un visage ajouté : toujours gardé
+  brouillons.delete(cle);
+  mien.decisions[cle] = { nom, date: new Date().toISOString(), ...(a ? { a } : {}), ...(b ? { b } : {}) };
   fusion.decisions[cle] = mien.decisions[cle];
   modifie = true;
 }
@@ -191,6 +204,7 @@ export function appliquer() {
         niveau: v.niveau === "sur" ? 2 : v.niveau === "confirmer" ? 1 : 0, proba: v.score, top: v.top, etat: v.niveau, nouveau: true };
     }));
   }
+  appliquerAjouts();
   // visages du catalogue nommés ou corrigés depuis l'application (étape 7) : « cat:<identifiant du visage> ». Le nom
   // d'origine est gardé (nomCatalogue) pour qu'une correction annulée le rétablisse.
   const cles = Object.keys(fusion.decisions).filter((k) => k.startsWith("cat:"));
@@ -208,6 +222,26 @@ export function appliquer() {
   }
 }
 let catalogueModifie = false;   // des visages du catalogue portent un nom venu des journaux (à rétablir si annulé)
+
+// Visages ajoutés à la main : posés dans la liste des visages de leur photo (celle du catalogue, de l'analyse récente,
+// ou une liste créée pour l'occasion). appliquer() étant rappelé souvent, ceux du passage précédent sont d'abord retirés.
+let ajoutsPoses = [];
+function appliquerAjouts() {
+  for (const [liste, v] of ajoutsPoses) { const i = liste.indexOf(v); if (i >= 0) liste.splice(i, 1); }
+  ajoutsPoses = [];
+  for (const [cle, d] of Object.entries(fusion.decisions)) {
+    if (!cle.startsWith("aj:") || !Array.isArray(d.b) || d.nom === null) continue;
+    const id = cle.slice(3, cle.lastIndexOf(":"));
+    const p = etat.parId.get(id);
+    if (!p) continue;
+    if (!(typeof p.c === "string" || p.c >= 0)) p.c = "a:" + id;
+    if (!etat.visages.has(p.c)) etat.visages.set(p.c, []);
+    const liste = etat.visages.get(p.c);
+    const v = { id: cle, c: p.c, b: d.b, nom: d.nom, manuel: 1, auto: null, niveau: 0, etat: "ajout", nouveau: true, ajout: true };
+    liste.push(v);
+    ajoutsPoses.push([liste, v]);
+  }
+}
 
 // Visages à confirmer ou à nommer, sans décision (ou décision annulée) : du plus probable au moins probable.
 export function aConfirmer() {

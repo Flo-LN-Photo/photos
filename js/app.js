@@ -1359,7 +1359,9 @@ function vueEvenements() {
 // courantId : identifiant de la photo affichée, seule référence pour supprimer, envoyer ou ouvrir dans OneDrive ;
 // courant : sa position dans la liste, pour ‹ › (la liste ne change pas sous la visionneuse : voir rafraichirFond).
 // vliste : photos parcourues par ‹ › (la grille, ou un album ouvert) ; visSource : "grille" ou "album".
-let courant = -1, courantId = null, cadres = true, vliste = [], visSource = "grille", zoomPhoto = null;
+// cadres : option « visages à nommer ou à confirmer » (décochée au départ, demande du 2026-11-29) ; les visages nommés
+// ne s'encadrent qu'au survol (ou à l'appui) de leur nom sous la photo
+let courant = -1, courantId = null, cadres = false, vliste = [], visSource = "grille", zoomPhoto = null;
 const nommerOuvert = () => $("#nommer").open;
 // Ouvre la visionneuse sur une liste donnée (album) ; ouvrir(i) seul = la grille.
 function ouvrirDans(photos, i) { vliste = photos; visSource = "album"; ouvrir(i, 0, true); }
@@ -1385,7 +1387,7 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   if (petite) img.src = petite;
   $("#btn-album-vis").classList.toggle("actif", albums.contient(p.id));
   $("#vis-visages").replaceChildren();
-  nomSurligne = null; $("#vis-visages").classList.remove("seul");
+  nomSurligne = null; clearTimeout(minuterieSurligne); modeAjout(false, true);
   // visages
   const vis = typeof p.c === "string" || p.c >= 0 ? etat.visages.get(p.c) || [] : [];
   // cadres : nom donné (trait plein), proposé (pointillés, « ? » : sûr ; « ?? » : à confirmer) ; toucher un cadre pour
@@ -1394,16 +1396,23 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   $("#vis-visages").replaceChildren(...vis.filter((v) => (!v.doublon || v.nom) && v.nom !== "__ignore__").map((v) => {
     const nom = v.nom && !etat.speciaux.has(v.nom) ? v.nom : (!v.nom && v.auto && v.niveau >= 1 && criteres.auto !== "aucun" && !etat.speciaux.has(v.auto)) ? v.auto : null;
     const auto = !v.nom && nom;
-    const c = el("button", { class: "cadre" + (auto ? " auto" : "") + (auto && v.niveau < 2 ? " probable" : "") + (nom ? "" : " anonyme"),
+    // incertain : à confirmer, ou sans aucune hypothèse ; montré seulement avec l'option du bouton des visages
+    const incertain = !nom || (auto && v.niveau < 2);
+    const c = el("button", { class: "cadre" + (auto ? " auto" : "") + (auto && v.niveau < 2 ? " probable" : "") + (nom ? "" : " anonyme") + (incertain ? " incertain" : ""),
       style: `left:${v.b[0] * 100}%;top:${v.b[1] * 100}%;width:${v.b[2] * 100}%;height:${v.b[3] * 100}%`,
       "aria-label": (nom ? nom + (auto ? " (proposé)" : "") : "Visage sans nom") + " : toucher pour nommer ou corriger",
       title: "Nommer ou corriger ce visage" },
     nom ? el("span", {}, nom + (auto ? (v.niveau < 2 ? " ??" : " ?") : "")) : null);
     c.addEventListener("click", (e) => { e.stopPropagation(); nommer.ouvrir(p, v); });
+    // à la souris : le cadre encadré depuis le nom reste tant que le pointeur est dessus (pour le toucher et corriger)
+    c.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse" && c.classList.contains("surligne")) clearTimeout(minuterieSurligne); });
+    c.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse" && c.classList.contains("surligne")) effacerSurligneBientot(); });
     if (nom) c.dataset.nom = nom;
     return c;
   }));
-  $("#vis-visages").hidden = !cadres || p.ty === "v";
+  $("#vis-visages").classList.toggle("incertains", cadres);
+  $("#vis-visages").hidden = p.ty === "v";
+  $("#btn-ajout-visage").hidden = !cadres || p.ty === "v";
   // informations
   const noms = [...nomsDe(pr, criteres.auto)];
   const lieu = pr.lieuInfo;
@@ -1411,10 +1420,13 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   let reco = null;
   if (p.ty === "i") {
     const nAuto = vis.filter((v) => !v.nom && v.auto && v.niveau === 2).length, nConf = vis.filter((v) => !v.nom && v.niveau === 1).length;
+    const nIncertains = $("#vis-visages").querySelectorAll(".cadre.incertain").length;
     if (!p.cat && !vis.length && !J.dejaAnalysee(p.id)) reco = "Visages pas encore analysés (photo récente : l'analyse se fait sur le PC, ou ici en Wi-Fi et en charge).";
     else if (vis.length) reco = `${pluriel(vis.length, "visage trouvé", "visages trouvés")}`
       + (nAuto ? ` · ${pluriel(nAuto, "nommé automatiquement", "nommés automatiquement")} (cadre en pointillés, « ? »)` : "")
-      + (nConf ? ` · ${nConf} à confirmer` : "") + (cadres ? "" : " · touchez le bouton des visages, en haut, pour voir les cadres");
+      + (nConf ? ` · ${nConf} à confirmer` : "")
+      + (nIncertains && !cadres ? ` · ${pluriel(nIncertains, "visage à nommer ou à confirmer", "visages à nommer ou à confirmer")} : bouton des visages, en haut, pour les voir` : "")
+      + (noms.length ? (TELEPHONE ? " · touchez un nom pour voir son visage" : " · survolez un nom pour voir son visage") : "");
     else if (!p.cat) reco = "Aucun visage trouvé sur cette photo.";
   }
   $("#vis-infos").replaceChildren(...[
@@ -1446,9 +1458,11 @@ async function ouvrir(i, sens = 0, garderListe = false) {
 }
 // Nom sous la photo (demande du 2026-11-29) : à la souris, le survoler encadre le visage de la personne ; au
 // téléphone, un premier appui l'encadre, un second (sur le nom déjà encadré) montre toutes ses photos, comme le clic
-// à la souris. L'encadré apparaît même quand les cadres sont masqués (bouton des visages).
-let nomSurligne = null;
+// à la souris. Par défaut, aucun cadre n'est affiché : seul le visage désigné apparaît (styles.css), plus les visages
+// à nommer ou à confirmer quand l'option du bouton des visages est cochée.
+let nomSurligne = null, minuterieSurligne = null;
 function surligner(nom) {
+  clearTimeout(minuterieSurligne);
   nomSurligne = nom;
   const o = $("#vis-visages");
   let trouve = false;
@@ -1457,10 +1471,13 @@ function surligner(nom) {
     c.classList.toggle("surligne", oui);
     trouve ||= oui;
   }
-  o.classList.toggle("seul", !!nom && trouve && !cadres);   // cadres masqués : seul le visage désigné apparaît
-  o.hidden = $("#vis-img").hidden || (!cadres && !(nom && trouve));
   for (const b of $("#vis-infos").querySelectorAll(".noms .puce")) b.classList.toggle("actif", !!nom && b.dataset.nom === nom);
   return trouve;
+}
+// la souris quitte le nom : l'encadré reste un instant, le temps d'aller dessus pour le toucher (nommer, corriger)
+function effacerSurligneBientot() {
+  clearTimeout(minuterieSurligne);
+  minuterieSurligne = setTimeout(() => surligner(null), 700);
 }
 function puceNom(n) {
   let pointeur = "mouse";
@@ -1468,7 +1485,7 @@ function puceNom(n) {
   b.dataset.nom = n;
   b.addEventListener("pointerdown", (e) => { pointeur = e.pointerType; });
   b.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") surligner(n); });
-  b.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse" && nomSurligne === n) surligner(null); });
+  b.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse" && nomSurligne === n) effacerSurligneBientot(); });
   b.addEventListener("focus", () => { if (b.matches(":focus-visible")) surligner(n); });   // clavier seulement (pas l'appui au doigt)
   b.addEventListener("blur", () => { if (nomSurligne === n) surligner(null); });
   b.addEventListener("click", () => {
@@ -1541,13 +1558,64 @@ $("#btn-envoyer-vis").addEventListener("click", () => {
   if (!p) { message("Cette photo n'est plus dans OneDrive."); return; }
   if (!operationEnCours) envoi.ouvrirEnvoi(p);
 });
+// Option « visages à nommer ou à confirmer » (décochée au départ) : montre les cadres des visages sans nom sûr, et le
+// bouton « ＋ » pour tracer le cadre d'un visage que la détection a manqué (demande du 2026-11-29).
 $("#btn-cadres").addEventListener("click", () => {
   cadres = !cadres;
-  $("#vis-visages").hidden = !cadres || $("#vis-img").hidden;   // pas de cadres sur une vidéo
+  $("#vis-visages").classList.toggle("incertains", cadres);
   $("#btn-cadres").classList.toggle("actif", cadres);
   $("#btn-cadres").setAttribute("aria-pressed", String(cadres));
-  message(cadres ? "Cadres et noms des visages affichés." : "Cadres des visages masqués.", null, null, 2000);
+  $("#btn-ajout-visage").hidden = !cadres || $("#vis-img").hidden;
+  if (!cadres) modeAjout(false, true);
+  const n = $("#vis-visages").querySelectorAll(".cadre.incertain").length;
+  message(cadres ? (n ? `${pluriel(n, "visage à nommer ou à confirmer", "visages à nommer ou à confirmer")} : touchez un cadre pour le nommer. « ＋ » pour encadrer un visage oublié.`
+    : "Aucun visage à nommer sur cette photo. « ＋ » pour encadrer un visage oublié.") : "Cadres des visages à nommer masqués.", null, null, 3500);
 });
+// Tracer un cadre : glisser sur la photo (souris ou doigt) ; on choisit ensuite le nom comme pour un autre visage.
+const CONSIGNE_TRACE = "Glissez sur la photo pour encadrer le visage.";
+function modeAjout(oui, discret = false) {
+  const o = $("#vis-visages");
+  if (o.classList.contains("dessin") === oui) return;
+  o.classList.toggle("dessin", oui);
+  $("#btn-ajout-visage").classList.toggle("actif", oui);
+  if (oui) message(CONSIGNE_TRACE, "Annuler", () => modeAjout(false), 15000);
+  else if (!discret) message("Ajout d'un visage annulé.", null, null, 1500);
+  else if ($("#toast-texte").textContent === CONSIGNE_TRACE) $("#toast").hidden = true;   // consigne devenue inutile
+}
+$("#btn-ajout-visage").addEventListener("click", () => modeAjout(!$("#vis-visages").classList.contains("dessin")));
+{
+  const o = $("#vis-visages");
+  let trace = null;
+  const point = (e) => [Math.min(1, Math.max(0, (e.clientX - trace.r.left) / trace.r.width)), Math.min(1, Math.max(0, (e.clientY - trace.r.top) / trace.r.height))];
+  const cadreDe = (a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1])];
+  o.addEventListener("pointerdown", (e) => {
+    if (!o.classList.contains("dessin")) return;
+    e.preventDefault(); e.stopPropagation();
+    trace = { r: o.getBoundingClientRect(), id: e.pointerId };
+    trace.a = point(e);
+    trace.el = el("div", { class: "cadre trace" });
+    o.append(trace.el);
+    o.setPointerCapture(e.pointerId);
+  });
+  o.addEventListener("pointermove", (e) => {
+    if (!trace || e.pointerId !== trace.id) return;
+    const [x, y, w, h] = cadreDe(trace.a, point(e));
+    Object.assign(trace.el.style, { left: x * 100 + "%", top: y * 100 + "%", width: w * 100 + "%", height: h * 100 + "%" });
+  });
+  const fin = (e) => {
+    if (!trace || e.pointerId !== trace.id) return;
+    const b = cadreDe(trace.a, point(e)), r = trace.r;
+    trace.el.remove(); trace = null;
+    if (e.type === "pointercancel") return;
+    if (b[2] * r.width < 12 || b[3] * r.height < 12) { message("Cadre trop petit : glissez d'un coin du visage au coin opposé.", null, null, 3000); return; }
+    const p = courantId && etat.parId.get(courantId);
+    if (!p) return;
+    modeAjout(false, true);
+    nommer.ouvrir(p, { id: J.preparerAjout(p.id, b), nouveau: true, ajout: true, b, nom: null, auto: null, top: [] });
+  };
+  o.addEventListener("pointerup", fin);
+  o.addEventListener("pointercancel", fin);
+}
 $("#btn-album-vis").addEventListener("click", () => {
   const p = courantId && etat.parId.get(courantId);
   if (p) albums.choisir([p.id], () => $("#btn-album-vis").classList.toggle("actif", albums.contient(p.id)));
@@ -1569,6 +1637,7 @@ document.addEventListener("keydown", (e) => {
   if ($("#visionneuse").hidden) return;
   if (envoi.ouvert()) { if (e.key === "Escape") retour(); return; }
   if (saisie || fenetre) return;
+  if (e.key === "Escape" && $("#vis-visages").classList.contains("dessin")) { modeAjout(false); return; }
   if (e.key === "Escape") retour();
   if (e.key === "ArrowLeft") $("#vis-prec").click();
   if (e.key === "ArrowRight") $("#vis-suiv").click();
@@ -1580,7 +1649,7 @@ let x0 = null;
 $("#vis-cadre").addEventListener("touchstart", (e) => {
   const v = e.target.closest("video");
   const surCommandes = v && e.touches[0].clientY > v.getBoundingClientRect().bottom - 70;
-  x0 = surCommandes || e.touches.length > 1 || zoom.actif() ? null : e.touches[0].clientX;
+  x0 = surCommandes || e.touches.length > 1 || zoom.actif() || $("#vis-visages").classList.contains("dessin") ? null : e.touches[0].clientX;
 }, { passive: true });
 $("#vis-cadre").addEventListener("touchend", (e) => {
   if (x0 == null || zoom.actif() || e.touches.length) { x0 = null; return; }

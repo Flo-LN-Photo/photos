@@ -40,7 +40,7 @@ async function decider(v, nom, texte) {
   const cle = cleDe(v);
   const photo = photoOuverte?.id || (v.nouveau ? String(v.id).split("#")[0] : null);
   J.decider(cle, nom);
-  noter("visage", `Visionneuse : ${texte} (avant : ${v.nom || (v.auto ? v.auto + " proposé" : "sans nom")} ; ${v.nouveau ? "photo récente" : "catalogue, visage " + v.id})`,
+  noter("visage", `Visionneuse : ${texte} (avant : ${v.nom || (v.auto ? v.auto + " proposé" : "sans nom")} ; ${v.ajout ? "visage ajouté à la main" : v.nouveau ? "photo récente" : "catalogue, visage " + v.id})`,
     photo ? { photos: [photo] } : {});
   fermer();
   apres();
@@ -75,7 +75,7 @@ export function ouvrir(p, v) {
   const deja = J.decisionDe?.(cleDe(v));
   $("#nommer-corps").replaceChildren(
     el("div", { class: "ligne-outils" }, vignette(p, v.b), el("div", {},
-      el("p", {}, actuel ? `Nommé : ${actuel}` : v.nom ? LIBELLES[v.nom] || "Sans nom" : propose ? `Proposé : ${propose} ?` : "Visage sans nom"),
+      el("p", {}, actuel ? `Nommé : ${actuel}` : v.nom ? LIBELLES[v.nom] || "Sans nom" : propose ? `Proposé : ${propose} ?` : v.ajout ? "Nouveau visage" : "Visage sans nom"),
       el("p", { class: "petit" }, actuel || v.nom ? "Touchez un autre nom pour corriger." : "Qui est-ce ?"))),
     el("datalist", { id: "nommer-connus" }, ...connus.map((n) => el("option", { value: n }))),
     el("div", { class: "choix-noms" }, ...sugg.map((n) => el("button", { class: n === propose ? "principal" : "", onclick: () => decider(v, n, `Nommé : ${n}.`) },
@@ -84,7 +84,8 @@ export function ouvrir(p, v) {
     el("div", { class: "ligne-outils" },
       el("button", { onclick: () => decider(v, "__inconnu__", "Visage marqué « Inconnu ».") }, "Inconnu"),
       el("button", { onclick: () => decider(v, "__ignore__", "Marqué « Pas un visage ».") }, "Pas un visage"),
-      deja ? el("button", { onclick: () => decider(v, null, "Correction annulée : nom d'origine rétabli.") }, "Annuler ma correction") : null));
+      deja ? el("button", { onclick: () => decider(v, null, v.ajout ? "Cadre retiré." : "Correction annulée : nom d'origine rétabli.") },
+        v.ajout ? "Retirer ce cadre" : "Annuler ma correction") : null));
   d.showModal();
 }
 export function fermer() { if ($("#nommer").open) $("#nommer").close(); }
