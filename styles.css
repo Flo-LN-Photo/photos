@@ -46,6 +46,15 @@ button:disabled { opacity: .5; }
 @media (max-width: 599px) {
   #bandeau { gap: 5px; padding: 2px 8px 4px; }
   .puce-filtre { padding: 6px 9px; min-height: 38px; }
+  /* au téléphone, sans la coche : l'état se lit au fond bleu (allumée) ou au texte barré (éteinte), et le bandeau
+     (7 à 8 puces depuis « Captures ») tient sur deux lignes */
+  #bandeau .puce-filtre.bascule.allumee::before { content: none; }
+}
+#bandeau .court { display: none; }
+@media (max-width: 419px) {
+  #bandeau .long { display: none; }
+  #bandeau .court { display: inline; }
+  .puce-filtre { padding-left: 8px; padding-right: 8px; }
   select.puce-filtre { padding-right: 22px !important; }
 }
 .puce-filtre.taille-vignettes { display: inline-flex; align-items: center; gap: 4px; padding-left: 9px; padding-right: 9px; }
