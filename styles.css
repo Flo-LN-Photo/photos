@@ -99,6 +99,7 @@ select.puce-filtre { appearance: none; -webkit-appearance: none; padding-right: 
 #grille-conteneur.avec-frise { scrollbar-width: none; }
 #grille-conteneur.avec-frise::-webkit-scrollbar { display: none; }
 #voile-menu { position: fixed; inset: 0; z-index: 24; background: transparent; }
+#voile-filtres { position: fixed; inset: 0; z-index: 29; background: rgba(0,0,0,.18); }
 
 #grille-conteneur { flex: 1; overflow-y: auto; overflow-x: hidden; position: relative; overscroll-behavior: contain; }
 #grille { position: relative; }
@@ -185,7 +186,13 @@ select { width: 100%; }
 
 #visionneuse { position: fixed; inset: 0; z-index: 40; background: #000; color: #eee; display: flex; flex-direction: column; }
 #visionneuse button.icone { color: #eee; font-size: 20px; }
-#vis-titre { flex: 1; padding: 0 8px; text-transform: capitalize; }
+#vis-titre { flex: 1; padding: 0 8px; text-transform: capitalize; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* téléphone : jusqu'à 8 boutons dans la barre de la visionneuse (tient à 360 px) */
+@media (max-width: 420px) {
+  #visionneuse .tete { padding-left: 4px; padding-right: 2px; }
+  #visionneuse .tete button.icone { min-width: 38px; padding: 6px 4px; }
+  #vis-titre { padding: 0 4px; font-size: 14px; }
+}
 #vis-cadre { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; }
 #vis-img { max-width: 100%; max-height: 100%; display: block; }
 #vis-visages { position: absolute; pointer-events: none; }
@@ -286,7 +293,7 @@ button.danger { background: #c62828; border-color: #c62828; color: #fff; }
 #vis-visages .cadre.surligne span { background: #ffd76a; color: #000; }
 /* par défaut, aucun cadre : seulement le visage désigné par son nom, et ceux à nommer ou à confirmer si l'option est cochée */
 #vis-visages .cadre { display: none; }
-#vis-visages .cadre.surligne, #vis-visages.incertains .cadre.incertain, #vis-visages .cadre.trace { display: block; }
+#vis-visages .cadre.surligne, #vis-visages.incertains .cadre.incertain, #vis-visages .cadre.trace, #vis-visages.tous .cadre[data-nom] { display: block; }
 /* tracé d'un cadre autour d'un visage oublié */
 #vis-visages.dessin { pointer-events: auto; cursor: crosshair; touch-action: none; outline: 2px dashed #ffd76a; outline-offset: -2px; }
 #vis-visages.dessin .cadre { pointer-events: none; }
