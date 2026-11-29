@@ -1340,6 +1340,7 @@ function vuePersonnes() {
   comptes ||= comptesPersonnes(criteres.auto);
   const zone = $("#vue-personnes");
   zone.replaceChildren(el("p", { class: "petit marge" }, `${comptes.length} personnes nommées. Touchez un nom pour voir ses visages, corriger les erreurs, le renommer, ou voir ses photos.`),
+    el("p", { class: "marge" }, el("button", { onclick: () => fiche.ouvrirGroupes() }, "Groupes de visages sans nom…")),
     el("div", { class: "personnes" }, ...comptes.map(([n, k]) => {
       const a = el("canvas", { class: "avatar", width: 96, height: 96, "data-nom": n });
       observateurAvatars.observe(a);

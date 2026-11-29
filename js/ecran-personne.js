@@ -8,6 +8,7 @@
 import * as J from "./journal.js";
 import * as N from "./noms.js";
 import * as mini from "./miniatures.js";
+import { lireJsonAppli } from "./graph.js";
 import * as nommer from "./ecran-nommer.js";
 import { etat } from "./donnees.js";
 import { $, el } from "./outils.js";
@@ -62,12 +63,13 @@ const observateur = new IntersectionObserver((entrees) => {
 
 let etatFiche = null;   // { nom, liste, montres, intrus: Set(index) }
 export function ouvrir(nom) {
-  etatFiche = { nom, liste: visagesDe(nom), montres: PAGE, intrus: new Set() };
+  etatGroupes = null;
+  etatFiche ={ nom, liste: visagesDe(nom), montres: PAGE, intrus: new Set() };
   afficher();
   $("#vue-personnes").scrollTop = 0;
 }
-export const ouverte = () => !!etatFiche;
-export function fermer() { etatFiche = null; }
+export const ouverte = () => !!etatFiche || !!etatGroupes;
+export function fermer() { etatFiche = null; etatGroupes = null; }
 
 function afficher() {
   const f = etatFiche, zone = $("#vue-personnes");
@@ -114,7 +116,10 @@ function afficher() {
   );
 }
 
-export function rafraichir() { if (etatFiche) { const { montres } = etatFiche; ouvrir(etatFiche.nom); etatFiche.montres = montres; afficher(); } }
+export function rafraichir() {
+  if (etatFiche) { const { montres } = etatFiche; ouvrir(etatFiche.nom); etatFiche.montres = montres; afficher(); }
+  else if (etatGroupes) afficherGroupes();
+}
 
 async function enregistrer(texte, annulation) {
   message(texte, "Annuler", async () => { annulation(); apres(); rafraichir(); J.enregistrer().catch(() => {}); }, 15000);
@@ -163,4 +168,116 @@ async function renommer(saisi) {
   apres();
   ouvrir(nouveau);
   message(existe ? `Réuni avec ${nouveau}.` : `Renommé en ${nouveau}.`, null, null, 4000);
+}
+
+// ------------------------------------------------------------------ groupes de visages sans nom
+// Calculés sur le PC (scripts\groupes.py, comme l'onglet Groupes de « Qui est-ce ») et déposés dans le dossier
+// d'application : groupes/groupes.json.gz = { cree, groupes: [{ cles: ["cat:<id>" | "<photo>#<n>"], suggestion, score }] }.
+// Ici, seuls les visages encore sans nom sont montrés ; on nomme tout un groupe d'un coup, intrus écartés.
+let etatGroupes = null;   // { donnees, index (groupe ouvert ou null), intrus: Set }
+let groupesLus = null;
+const sansNom = (v) => !v.nom && !(v.auto && v.niveau >= 2);
+function indexVisages() {
+  const photoDe = new Map();
+  for (const p of etat.photos) if ((typeof p.c === "string" || p.c >= 0) && p.ty === "i" && (!photoDe.has(p.c) || photoDe.get(p.c).q)) photoDe.set(p.c, p);
+  const idx = new Map();
+  for (const [c, vs] of etat.visages) {
+    const p = photoDe.get(c);
+    if (p) for (const v of vs) idx.set(nommer.cleDe(v), { v, p });
+  }
+  return idx;
+}
+export async function ouvrirGroupes() {
+  etatFiche = null;
+  etatGroupes = { donnees: null, index: null, intrus: new Set() };
+  $("#vue-personnes").replaceChildren(el("p", { class: "petit marge" }, "Lecture des groupes…"));
+  try { groupesLus ||= (await lireJsonAppli("groupes/groupes.json.gz", { gz: true })).donnees; }
+  catch (e) {
+    $("#vue-personnes").replaceChildren(el("p", { class: "petit marge" }, e.status === 404
+      ? "Pas encore de groupes : ils sont calculés sur le PC (demander à l'assistant de « refaire les groupes »)."
+      : "Groupes illisibles pour l'instant (connexion ?)."), el("button", { class: "marge", onclick: () => { fermer(); retourListe(); } }, "‹ Retour"));
+    return;
+  }
+  etatGroupes.donnees = groupesLus;
+  afficherGroupes();
+}
+// groupes avec leurs visages encore sans nom (2 au moins)
+function groupesActuels() {
+  const idx = indexVisages();
+  return etatGroupes.donnees.groupes.map((g, i) => ({ i, g, visages: g.cles.map((c) => idx.get(c)).filter((x) => x && sansNom(x.v)) }))
+    .filter((x) => x.visages.length >= 2);
+}
+function afficherGroupes() {
+  const G = etatGroupes, zone = $("#vue-personnes");
+  const liste = groupesActuels();
+  if (G.index !== null) {
+    const x = liste.find((y) => y.i === G.index);
+    if (x) return afficherGroupe(x);
+    G.index = null;
+  }
+  const date = (G.donnees.cree || "").slice(0, 10).split("-").reverse().join("/");
+  zone.replaceChildren(
+    el("div", { class: "fiche-tete marge" }, el("button", { class: "icone", "aria-label": "Retour aux personnes", onclick: () => { fermer(); retourListe(); } }, "‹"),
+      el("h2", {}, "Groupes de visages sans nom")),
+    el("p", { class: "petit marge" }, liste.length ? `${liste.length} groupes de visages qui se ressemblent, sans nom (calculés le ${date}). Touchez un groupe pour le nommer d'un coup.`
+      : `Aucun groupe à nommer (calculés le ${date}). Les visages nommés depuis ne sont plus montrés.`),
+    el("div", { class: "groupes" }, ...liste.map((x) => {
+      const apercu = el("div", { class: "groupe-apercu" }, ...x.visages.slice(0, 4).map((y) => { const cv = vignette(y); observateur.observe(cv); return cv; }));
+      return el("button", { class: "groupe", onclick: () => { G.index = x.i; G.intrus = new Set(); afficherGroupes(); $("#vue-personnes").scrollTop = 0; } },
+        apercu, el("span", {}, `${nf.format(x.visages.length)} visages`), el("small", {}, x.g.suggestion ? `ressemble à ${x.g.suggestion}` : "personne de connu"));
+    })));
+}
+function afficherGroupe(x) {
+  const G = etatGroupes, zone = $("#vue-personnes");
+  const restants = () => x.visages.filter((y, i) => !G.intrus.has(i));
+  const champ = el("input", { type: "text", list: "groupe-noms", placeholder: "Qui est-ce ?", "aria-label": "Nom pour tout le groupe", enterkeyhint: "done" });
+  const noms = [...new Set([...etat.visages.values()].flatMap((vs) => vs.map((v) => v.nom)).filter((n) => n && !n.startsWith("__")))].sort((a, b) => a.localeCompare(b, "fr"));
+  const bSugg = x.g.suggestion ? el("button", { class: "principal", onclick: () => nommerGroupe(x, x.g.suggestion) }) : null;
+  const bNom = el("button", { onclick: () => nommerGroupe(x, champ.value) });
+  const maj = () => {
+    const n = restants().length;
+    if (bSugg) { bSugg.textContent = `C'est ${x.g.suggestion} (${n})`; bSugg.disabled = !n; }
+    bNom.textContent = `Nommer les ${n}`; bNom.disabled = !n;
+  };
+  champ.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); nommerGroupe(x, champ.value); } });
+  const grille = el("div", { class: "fiche-grille" }, ...x.visages.map((y, i) => {
+    const cv = vignette(y);
+    observateur.observe(cv);
+    const t = el("div", { class: "fiche-visage" + (G.intrus.has(i) ? " intrus" : ""), role: "button", tabindex: "0", title: "Toucher : écarter du groupe" },
+      cv, el("button", { class: "fiche-crayon", "aria-label": "Autre nom…", title: "Autre nom…", onclick: (e) => { e.stopPropagation(); nommer.ouvrir(y.p, y.v); } }, "✎"));
+    const basculer = () => { G.intrus.has(i) ? G.intrus.delete(i) : G.intrus.add(i); t.classList.toggle("intrus", G.intrus.has(i)); maj(); };
+    t.addEventListener("click", basculer);
+    t.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); basculer(); } });
+    return t;
+  }));
+  maj();
+  zone.replaceChildren(
+    el("div", { class: "fiche-tete marge" }, el("button", { class: "icone", "aria-label": "Retour aux groupes", onclick: () => { G.index = null; afficherGroupes(); } }, "‹"),
+      el("h2", {}, `Groupe de ${nf.format(x.visages.length)} visages`)),
+    el("p", { class: "petit marge" }, (x.g.suggestion ? `Ressemble à ${x.g.suggestion}. ` : "")
+      + "Touchez les visages qui ne vont pas avec les autres (ils restent sans nom), puis donnez le nom de tout le groupe. ✎ : un autre nom pour un seul visage."),
+    el("div", { class: "fiche-actions marge" }, bSugg,
+      el("datalist", { id: "groupe-noms" }, ...noms.map((n) => el("option", { value: n }))), champ, bNom,
+      el("button", { onclick: () => nommerGroupe(x, "__inconnu__") }, "Inconnus")),
+    grille);
+}
+async function nommerGroupe(x, saisi) {
+  const G = etatGroupes, nom = saisi === "__inconnu__" ? saisi : String(saisi || "").trim().replace(/\s+/g, " ");
+  if (!nom) return;
+  const choisis = x.visages.filter((y, i) => !G.intrus.has(i));
+  if (!choisis.length) return;
+  if (nom !== "__inconnu__") {
+    if (nom.startsWith("__")) { message("Ce nom n'est pas possible."); return; }
+    const connu = [...etat.visages.values()].some((vs) => vs.some((v) => v.nom === nom));
+    if (!connu && !(await confirmer({ titre: `Nouvelle personne « ${nom} » ?`, bouton: "Créer", danger: false,
+      texte: "Ce nom n'existe pas encore. Vérifiez l'orthographe : une faute créerait une autre personne." }))) return;
+  }
+  const cles = choisis.map((y) => nommer.cleDe(y.v));
+  for (const c of cles) J.decider(c, nom);
+  const libelle = nom === "__inconnu__" ? "« Inconnu »" : nom;
+  noter("visage", `Groupe nommé : ${choisis.length} visage(s) → ${libelle}`, { photos: [...new Set(choisis.map((y) => y.p.id))] });
+  apres();
+  G.index = null; G.intrus = new Set();
+  afficherGroupes();
+  await enregistrer(`${choisis.length} visage(s) nommé(s) ${libelle}.`, () => { for (const c of cles) J.decider(c, null); });
 }
