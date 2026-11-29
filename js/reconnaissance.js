@@ -10,6 +10,7 @@ import * as V from "./visages.js";
 import { miniature640 } from "./reduction.js";
 import * as mini from "./miniatures.js";
 import { depuisFloat16 } from "./visages.js";
+import * as J from "./journal.js";
 
 let ort = null, yunet = null, arcface = null, refs = null, seuils = null;
 
@@ -122,8 +123,68 @@ export async function preparer(progres = () => {}) {
 // confiées au fil de calcul. Refaites seules si le fil s'arrête en cours de route (les modèles restent chargés).
 async function preparerReferences(progres = () => {}) {
   const e = await fichierGarde(`base/${etat.version}/empreintes.f16`, (r, t) => progres(`Visages connus : ${Math.round((100 * r) / t)} %`), etat.cree);
-  construireReferences(depuisFloat16(e));
+  const sig = signature();
+  construireReferences(depuisFloat16(e), await exemplesAppris());
+  signatureRefs = sig;
   await confierReferences();
+}
+
+// Exemples appris dans l'application (journal.js, « apprentissage ») : visages nommés des photos récentes et visages
+// encadrés à la main, ajoutés aux références du catalogue.
+const deBase64 = (b) => depuisFloat16(Uint8Array.from(atob(b), (c) => c.charCodeAt(0)));
+async function exemplesAppris() {
+  const { recents, ajouts } = J.exemples(), out = [];
+  if (recents.length) {
+    let emp = new Map();
+    try { emp = await J.empreintes(); } catch (e) { console.warn("empreintes des photos récentes", e); }
+    for (const x of recents) {
+      const l = emp.get(x.photo), b = x.e || (l && l.length === x.n ? l[x.k] : null);   // même nombre de visages : même analyse
+      if (b) out.push({ nom: x.nom, e: deBase64(b), dt: etat.parId.get(x.photo)?.dt });
+    }
+  }
+  for (const a of ajouts) if (a.e) out.push({ nom: a.nom, e: deBase64(a.e), dt: etat.parId.get(a.photo)?.dt });
+  return out;
+}
+// Les références sont refaites quand des noms ont changé depuis (nommés, corrigés, ajoutés) : au plus une fois par
+// analyse, pas à chaque nom donné.
+let signatureRefs = "";
+function signature() {
+  let n = 0, h = 0;
+  for (const vs of etat.visages.values()) for (const v of vs) if (v.k !== undefined && v.nom) { n++; for (let i = 0; i < v.nom.length; i++) h = (h * 31 + v.nom.charCodeAt(i)) | 0; }
+  const { recents, ajouts } = J.exemples();
+  return `${n}:${h}:${recents.map((x) => x.photo + x.k + x.nom).join("|")}:${ajouts.filter((a) => a.e).map((a) => a.cle + a.nom).join("|")}`;
+}
+export async function majReferences() {
+  if (!arcface || signature() === signatureRefs) return false;
+  await preparerReferences();
+  return true;
+}
+
+// Empreinte d'un visage encadré à la main : la zone (agrandie autour du cadre) est relue par YuNet, plus finement que
+// sur la photo entière, et le visage trouvé dans le cadre tracé donne l'empreinte. null : aucun visage lisible ;
+// undefined : modèles pas chargés ou miniature indisponible (on réessaiera).
+export async function empreinteCadre(p, b) {
+  if (!arcface) return undefined;
+  const url = await mini.adresse(p.id, "c1600x1600");
+  if (!url) return undefined;
+  const img = await V.pixels(await (await fetch(url)).blob());
+  const W = img.width, H = img.height;
+  const cx = (b[0] + b[2] / 2) * W, cy = (b[1] + b[3] / 2) * H, cote = Math.max(b[2] * W, b[3] * H) * 2.2;
+  const x0 = Math.max(0, Math.round(cx - cote / 2)), y0 = Math.max(0, Math.round(cy - cote / 2));
+  const x1 = Math.min(W, Math.round(cx + cote / 2)), y1 = Math.min(H, Math.round(cy + cote / 2));
+  if (x1 - x0 < 8 || y1 - y0 < 8) return null;
+  const k = Math.min(640 / Math.max(x1 - x0, y1 - y0), 4);   // petits visages agrandis (×4 au plus), jamais plus de 640 px
+  const w = Math.max(1, Math.round((x1 - x0) * k)), h = Math.max(1, Math.round((y1 - y0) * k));
+  const src = new OffscreenCanvas(W, H);
+  src.getContext("2d").putImageData(img, 0, 0);
+  const c = new OffscreenCanvas(w, h), ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(src, x0, y0, x1 - x0, y1 - y0, 0, 0, w, h);
+  const vis = await V.reconnaitre(ctx.getImageData(0, 0, w, h), executer, { seuil: 0.5, tailleMin: 16 });
+  const [bx0, by0, bx1, by1] = [(b[0] * W - x0) * k, (b[1] * H - y0) * k, ((b[0] + b[2]) * W - x0) * k, ((b[1] + b[3]) * H - y0) * k];
+  const dedans = vis.filter((v) => { const mx = v.x + v.w / 2, my = v.y + v.h / 2; return mx >= bx0 && mx <= bx1 && my >= by0 && my <= by1; });
+  dedans.sort((a, b2) => b2.score - a.score);
+  return dedans[0]?.empreinte || null;
 }
 
 async function executer(nom, tenseur, forme) {
@@ -136,18 +197,20 @@ async function executer(nom, tenseur, forme) {
 // ------------------------------------------------------------------ références : visages nommés dans le catalogue
 const enAnnees = (d) => { const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(d || ""); return m ? (Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000 + 719163) / 365.2425 : NaN; };
 
-function construireReferences(emb) {
+function construireReferences(emb, appris = []) {
   const nonAppris = new Set(seuils.non_appris);
   const dateContenu = new Map();
   for (const p of etat.photos) if (typeof p.c === "number" && p.c >= 0 && !dateContenu.has(p.c)) dateContenu.set(p.c, p.dt);
   const noms = [], index = new Map(), lignes = [], proprio = [], annees = [];
+  const numero = (nom) => { if (!index.has(nom)) { index.set(nom, noms.length); noms.push(nom); } return index.get(nom); };
   for (const vs of etat.visages.values()) for (const v of vs) {
     if (v.k === undefined || !v.nom || nonAppris.has(v.nom)) continue;
-    if (!index.has(v.nom)) { index.set(v.nom, noms.length); noms.push(v.nom); }
-    lignes.push(v.k); proprio.push(index.get(v.nom)); annees.push(enAnnees(dateContenu.get(v.c)));
+    lignes.push(v.k); proprio.push(numero(v.nom)); annees.push(enAnnees(dateContenu.get(v.c)));
   }
-  const R = new Float32Array(lignes.length * 512);
+  const ajoutes = appris.filter((x) => !nonAppris.has(x.nom) && x.e.length === 512);
+  const R = new Float32Array((lignes.length + ajoutes.length) * 512);
   lignes.forEach((k, i) => R.set(emb.subarray(k * 512, k * 512 + 512), i * 512));
+  ajoutes.forEach((x, i) => { R.set(x.e, (lignes.length + i) * 512); proprio.push(numero(x.nom)); annees.push(enAnnees(x.dt)); lignes.push(-1); });
   const nais = {};
   for (const [n, [tot, prob]] of Object.entries(etat.naissances || {})) nais[n] = [enAnnees(tot), enAnnees(prob)];
   refs = { R, noms, proprio: Int32Array.from(proprio), annees: Float64Array.from(annees), n: lignes.length, nais, top: seuils.top || 3 };
@@ -227,7 +290,7 @@ function decider(classement, tailleVisage) {
 }
 
 // ------------------------------------------------------------------ une photo
-function enBase64(f32) {
+export function enBase64(f32) {
   const u = new Uint16Array(f32.length);
   const f = new Float32Array(1), i32 = new Uint32Array(f.buffer);
   for (let k = 0; k < f32.length; k++) {   // float32 -> float16 (arrondi au plus proche)

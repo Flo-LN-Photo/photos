@@ -249,9 +249,11 @@ async function analyseFondSeul() {
   if (pause) { etatAnalyse(pause); return; }
   const aFaire = etat.photos.filter((p) => !p.cat && p.ty === "i" && !p.q && !J.dejaAnalysee(p.id) && !echouees.has(p.id)
     && (echecsParPhoto[p.id] || 0) < ECHECS_MAX);
-  if (!aFaire.length) { etatAnalyse(bilanEchecs().replace(/^ ; /, "")); return; }
+  // visages encadrés à la main dont l'empreinte reste à calculer (apprentissage) : ils lancent aussi le travail
+  const ajoutsEnAttente = J.ajoutsSansEmpreinte().length;
+  if (!aFaire.length && !ajoutsEnAttente) { etatAnalyse(bilanEchecs().replace(/^ ; /, "")); return; }
   analyseEnCours = true;
-  noter("analyse", `Analyse des visages lancée : ${pluriel(aFaire.length, "photo", "photos")} à analyser (réglage « ${reglageAnalyse()} »)`);
+  if (aFaire.length) noter("analyse", `Analyse des visages lancée : ${pluriel(aFaire.length, "photo", "photos")} à analyser (réglage « ${reglageAnalyse()} »)`);
   let n = 0, coupuresSuite = 0, dernier = Date.now(), fin = "";
   const publier = async () => {   // journal dans OneDrive, puis affichage (différé si une photo est ouverte)
     await J.enregistrer().catch((e) => console.warn("journal", e));
@@ -260,6 +262,9 @@ async function analyseFondSeul() {
   };
   try {
     if (!R.pret()) await R.preparer((t) => etatAnalyse(t ? "Préparation de la reconnaissance — " + t : ""));
+    // apprentissage : empreintes des visages ajoutés, puis références refaites si des noms ont changé depuis
+    await completerAjouts();
+    if (await R.majReferences().catch((e) => { console.warn("références", e); return false; })) noter("analyse", "Reconnaissance mise à jour avec les derniers noms donnés");
     for (const p of aFaire) {
       if (arretAnalyse) break;
       fin = conditionsAnalyse();
@@ -293,8 +298,29 @@ async function analyseFondSeul() {
     finally { analyseEnCours = false; }
   }
   etatAnalyse(fin ? fin + bilanEchecs() : `${pluriel(n, "nouvelle photo analysée", "nouvelles photos analysées")}${bilanEchecs()}.`);
-  noter(fin && /indisponible|interrompue/.test(fin) ? "erreur" : "analyse",
+  if (aFaire.length || fin) noter(fin && /indisponible|interrompue/.test(fin) ? "erreur" : "analyse",
     `Analyse des visages terminée : ${pluriel(n, "photo analysée", "photos analysées")}${fin ? " ; " + fin : ""}${bilanEchecs()}`);
+}
+// Empreinte des visages encadrés à la main (apprentissage) : calculée dès que les modèles sont chargés ; null si aucun
+// visage n'a pu être lu dans le cadre (il garde son nom, mais n'aide pas la reconnaissance).
+let completionEnCours = false;
+async function completerAjouts() {
+  if (!R.pret() || completionEnCours) return;
+  completionEnCours = true;
+  let n = 0;
+  try {
+    for (const a of J.ajoutsSansEmpreinte()) {
+      const p = etat.parId.get(a.photo);
+      if (!p) continue;
+      let e;
+      try { e = await R.empreinteCadre(p, a.b); }
+      catch (err) { if (coupure(err)) break; console.warn("empreinte d'un visage ajouté", err); e = null; }
+      if (e === undefined) continue;
+      J.completerEmpreinte(a.cle, e ? R.enBase64(e) : null);
+      n++;
+    }
+    if (n) await J.enregistrer().catch((err) => console.warn("journal", err));
+  } finally { completionEnCours = false; }
 }
 ecranConfirmer.installer({
   apres: () => { J.appliquer(); donneesChangees(); majConfirmer(); },
@@ -326,7 +352,7 @@ papiers.installer({ message, messageErreur, estOuvert: () => ongletEst("papiers"
 musique.installer({ message, messageErreur, estOuvert: () => ongletEst("musique"), ouvrirOnglet: (o) => ouvrirOnglet(o) });
 video.installer({ message, messageErreur, confirmer, synchroniser: () => synchroniserDiscret(), sessionPrete: sessionAvantAction });
 nommer.installer({ message, confirmer, nomsFrequents: () => (comptes ||= comptesPersonnes(criteres.auto)).slice(0, 8).map(([n]) => n),
-  apres: () => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond(); if (courantId) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); } } });
+  apres: () => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond(); if (courantId) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); } completerAjouts().catch((e) => console.warn("apprentissage", e)); } });
 $("#reglage-analyse").addEventListener("change", (e) => {
   try { localStorage.setItem("pf.analyse", e.target.value); } catch { /* rien */ }
   noter("reglage", `Analyse des nouvelles photos sur cet appareil : « ${e.target.value} »`);

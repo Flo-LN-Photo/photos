@@ -102,8 +102,9 @@ export function preparerAjout(photo, b) {
 export function decider(cle, nom) {
   const a = cle.includes("#") ? fusion.photos[cle.split("#")[0]]?.date : undefined;   // analyse visée (voir fusionner)
   const b = fusion.decisions[cle]?.b || brouillons.get(cle);   // cadre d'un visage ajouté : toujours gardé
+  const e = fusion.decisions[cle]?.e;                           // et son empreinte, si elle est déjà calculée
   brouillons.delete(cle);
-  mien.decisions[cle] = { nom, date: new Date().toISOString(), ...(a ? { a } : {}), ...(b ? { b } : {}) };
+  mien.decisions[cle] = { nom, date: new Date().toISOString(), ...(a ? { a } : {}), ...(b ? { b } : {}), ...(e !== undefined ? { e } : {}) };
   fusion.decisions[cle] = mien.decisions[cle];
   modifie = true;
 }
@@ -241,6 +242,58 @@ function appliquerAjouts() {
     liste.push(v);
     ajoutsPoses.push([liste, v]);
   }
+}
+
+// ------------------------------------------------------------------ apprentissage (demande du 2026-11-29)
+// Les noms donnés dans l'application deviennent des exemples pour la reconnaissance, comme ceux du catalogue :
+//  - visages des photos récentes nommés (« <photo>#<n> ») : leur empreinte est dans journaux/empreintes/ ;
+//  - visages encadrés à la main (« aj: ») : empreinte calculée sur l'appareil (champ « e » de la décision, null si
+//    aucun visage n'a pu y être lu) ;
+//  - visages du catalogue corrigés (« cat: ») : déjà pris en compte, leur nom change dans la liste des visages.
+const nomReel = (n) => !!n && !n.startsWith("__");
+export function exemples() {
+  const recents = [], ajouts = [];
+  for (const [cle, d] of Object.entries(fusion.decisions)) {
+    if (!nomReel(d.nom)) continue;
+    if (cle.startsWith("aj:")) {
+      if (Array.isArray(d.b)) ajouts.push({ cle, photo: cle.slice(3, cle.lastIndexOf(":")), nom: d.nom, b: d.b, e: d.e });
+      continue;
+    }
+    const m = /^(.+)#(\d+)$/.exec(cle);
+    if (!m || cle.startsWith("cat:")) continue;
+    const a = fusion.photos[m[1]], p = etat.parId.get(m[1]);
+    if (!a || !p || p.cat) continue;
+    recents.push({ photo: m[1], k: +m[2], nom: d.nom, n: a.visages.length, e: a.visages[+m[2]]?.e });
+  }
+  return { recents, ajouts };
+}
+export const ajoutsSansEmpreinte = () => exemples().ajouts.filter((x) => x.e === undefined);
+// empreinte calculée pour un visage ajouté (null : rien de lisible) ; date à peine plus récente pour que les autres
+// appareils la reprennent, sans passer devant une vraie décision prise ensuite
+export function completerEmpreinte(cle, e) {
+  const d = fusion.decisions[cle];
+  if (!d) return;
+  mien.decisions[cle] = { ...d, e, date: new Date(Date.parse(d.date) + 1).toISOString() };
+  fusion.decisions[cle] = mien.decisions[cle];
+  modifie = true;
+}
+// Empreintes des photos récentes (fichiers en ajout seul : gardés en mémoire pour la session) : id -> [base64 | null].
+const empreintesLues = new Map();
+export async function empreintes() {
+  let liste = [];
+  try {
+    const r = await graph("/me/drive/special/approot:/journaux/empreintes:/children?select=name,@microsoft.graph.downloadUrl&top=999");
+    liste = (r.value || []).filter((f) => f.name.endsWith(".json"));
+  } catch (e) { if (e.status !== 404) throw e; }
+  const out = new Map();
+  for (const f of liste) {
+    if (!empreintesLues.has(f.name)) {
+      try { empreintesLues.set(f.name, (await lireJournal(f)).photos || {}); }
+      catch (e) { console.warn("empreintes illisibles", f.name, e); continue; }
+    }
+    for (const [id, l] of Object.entries(empreintesLues.get(f.name))) if (!out.has(id)) out.set(id, l);   // la première l'emporte
+  }
+  return out;
 }
 
 // Visages à confirmer ou à nommer, sans décision (ou décision annulée) : du plus probable au moins probable.
