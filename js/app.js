@@ -1,7 +1,7 @@
 // Interface : grille par mois (défilement virtuel), recherche par nom, filtres, visionneuse, personnes, événements.
 import * as auth from "./auth.js";
 import { CONFIG } from "./config.js";
-import { etat, charger, synchroniser, derniereSynchroInfo, telechargerBase, retirer, remettre } from "./donnees.js";
+import { etat, charger, synchroniser, derniereSynchroInfo, telechargerBase, retirer, remettre, verification, lieuxPrets } from "./donnees.js";
 import { mettreALaCorbeille, restaurer } from "./suppression.js";
 import { deriver, filtrer, criteresVides, categories, comptesPersonnes, nomsDe, invalider } from "./filtres.js";
 import * as mini from "./miniatures.js";
@@ -129,6 +129,10 @@ async function demarrer() {
   try { versionVue = localStorage.getItem("pf.versionVue"); localStorage.setItem("pf.versionVue", VERSION_APPLI); } catch { /* rien */ }
   if (versionVue && versionVue !== VERSION_APPLI) noter("version", `Nouvelle version du code : ${VERSION_APPLI} (avant : ${versionVue})`);
   noter("ouverture", `Application ouverte : ${nf.format(etat.photos.length)} fichiers, données ${etat.version}, analyse « ${reglageAnalyse()} »`);
+  // démarrage sur la copie locale (2026-11-30) : nouvelle base, classement et réglages vérifiés ensuite, puis la
+  // synchronisation (elle attend toujours la fin de cette vérification, voir uneSynchro)
+  verification.then((change) => { if (change) { donneesChangees(); rafraichirFond(); majInfosMenu(); } });
+  lieuxPrets.then(() => { donneesChangees(); rafraichirFond(); });
   synchroniserDiscret();
   albums.charger().catch((e) => console.warn("albums", e));   // paniers d'album (fichier partagé dans OneDrive)
   idees.reprendre();   // idée notée hors ligne lors d'une session précédente
@@ -418,6 +422,7 @@ function synchroniserDiscret(signaler = false) {
 async function uneSynchro(signaler) {
   derniereSynchro = Date.now();
   $("#resume").classList.add("synchro");
+  await verification;   // jamais pendant le remplacement de la base (la synchronisation travaille sur la copie en cours)
   try {
     const n = await synchroniser();
     const nouvelles = derniereSynchroInfo().nouvelles;
@@ -641,8 +646,9 @@ function vignetteDe(c, id, essai = 0) {
       i.onload = () => { mini.noterChargee(u); c.style.backgroundImage = `url("${u}")`; c.classList.remove("sans"); };
       i.onerror = () => {
         mini.oublier(id);
+        // 1er échec : sans attendre (souvent une adresse gardée d'une ouverture précédente et périmée)
         if (essai >= 3) c.classList.add("sans");
-        else setTimeout(() => { if (c.isConnected) vignetteDe(c, id, essai + 1); }, 2000 * (essai + 1));
+        else setTimeout(() => { if (c.isConnected) vignetteDe(c, id, essai + 1); }, essai ? 2000 * essai : 0);
       };
       i.src = u;
       return;

@@ -1,9 +1,27 @@
 // Adresses des miniatures fournies par OneDrive, demandées par lots de 20 et gardées en mémoire.
 // La résolution suit la taille des vignettes à l'écran (réglage petit / moyen / grand).
 import { lot } from "./graph.js";
+import * as cache from "./stockage.js";
 
 let tailleGrille = "c300x300_crop";
-const urls = new Map();          // "taille|id" -> adresse (ou "" si pas de miniature)
+const urls = new Map();          // "taille|id" -> adresse
+
+// Adresses des vignettes de la grille gardées sur l'appareil d'une ouverture à l'autre (2026-11-30 : au démarrage,
+// redemander à OneDrive les adresses du premier écran prenait environ 6 s). Avec l'ancienne adresse, l'image vient du
+// cache du navigateur (OneDrive la déclare valable 30 jours) : la grille s'affiche presque tout de suite. Une adresse
+// périmée est repérée au chargement de l'image (vignetteDe dans app.js, préchargement) et redemandée. Les 4 000 plus
+// récentes, 7 jours au plus ; effacées avec le reste à la déconnexion.
+const GARDER = 4000, DUREE_GARDE = 7 * 86400e3;
+let disqueLu = false, aSauver = false;
+const disque = cache.lire("vignettes").then((d) => {
+  if (d && Date.now() - d.t < DUREE_GARDE) for (const [k, u] of d.urls || []) if (!urls.has(k)) urls.set(k, u);
+}).catch(() => {}).finally(() => { disqueLu = true; });
+setInterval(() => {
+  if (!aSauver) return;
+  aSauver = false;
+  const l = [...urls].filter(([k, u]) => u && GRILLE.test(k)).slice(-GARDER);
+  cache.ecrire("vignettes", { t: Date.now(), urls: l }).catch(() => {});
+}, 20000);
 const attente = new Map();       // "taille|id" -> [rappels]
 let file = [];                   // clés à demander, les plus prioritaires en dernier
 let actifs = 0;
@@ -23,6 +41,7 @@ export function connue(id) { return urls.get(cleDe(id)); }
 
 // taille : celle de la grille par défaut ; une autre pour la carte (vignettes des groupes)
 export function demander(id, rappel, taille) {
+  if (!disqueLu) { disque.then(() => demander(id, rappel, taille)); return; }
   const cle = cleDe(id, taille);
   if (urls.has(cle)) { rappel(urls.get(cle)); return; }
   if (!attente.has(cle)) { attente.set(cle, []); file.push(cle); }
@@ -60,7 +79,7 @@ function pomper() {
 // "" n'est plus gardé (2026-11-30) : une photo qui vient d'arriver n'a pas encore d'aperçu chez OneDrive ; il faut le
 // redemander un peu plus tard (la grille réessaie, voir vignetteDe dans app.js).
 function fournir(cle, url) {
-  if (url) urls.set(cle, url);
+  if (url) { urls.set(cle, url); aSauver = true; }
   const cb = attente.get(cle);
   attente.delete(cle);
   cb?.forEach((f) => f(url));
@@ -81,6 +100,7 @@ export async function adresse(id, taille = "c1600x1600") {
 export function oublier(id, taille) {
   urls.delete(cleDe(id, taille));
   if (taille) grandes.delete(id + "|" + taille);
+  aSauver = true;
 }
 // Images de la grille déjà chargées sans erreur (préchargement ou affichage) : affichables d'emblée.
 const chargees = new Set();
@@ -91,7 +111,8 @@ export const noterChargee = (u) => { if (chargees.size > 20000) chargees.clear()
 export const adresseConnue = (id, taille = "c1600x1600") => grandes.get(id + "|" + taille) || null;
 
 // Les adresses OneDrive expirent : on les oublie au bout d'une heure.
-setInterval(() => { urls.clear(); grandes.clear(); }, 60 * 60 * 1000);
+// Les vignettes de la grille, elles, sont gardées (voir plus haut) : une adresse périmée est repérée et remplacée.
+setInterval(() => { grandes.clear(); }, 60 * 60 * 1000);
 
 // ------------------------------------------------------------------ préchargement des vignettes de la grille
 // Demande du 2026-11-29 (au téléphone « je n'arrive pas à voir certaines photos ») : précharger les vignettes
@@ -123,11 +144,13 @@ export function prechargerGrille(photos, debut = 0) {
 export const etatGrille = () => ({ prechargees: fondFaits, total: fondIds.length });
 
 // Ordre : la fenêtre sous l'endroit regardé, puis (Wi-Fi) tout depuis le haut.
+// Rend les clés dont l'adresse est à demander ; .connues : [id, adresse] déjà connues (gardées d'une ouverture
+// précédente) dont l'image n'a pas encore été chargée pendant cette séance, à charger (et vérifier) directement.
 export function suivantes(n) {
-  const cles = [];
+  const cles = [], connues = [];
   const nFen = Math.max(0, Math.min(fondIds.length, fondDebut + FENETRE) - fondDebut);
   const total = nFen + (mobile() ? 0 : fondIds.length);
-  while (cles.length < n && fondPos < total) {
+  while (cles.length + connues.length < n && fondPos < total) {
     const dansFenetre = fondPos < nFen;
     if (!dansFenetre && fondFaits >= MAX_FOND) break;   // plafond de la séance (la fenêtre n'y est pas soumise)
     const id = fondIds[dansFenetre ? fondDebut + fondPos : fondPos - nFen]?.id;
@@ -135,9 +158,12 @@ export function suivantes(n) {
     if (id === undefined || fondVus.has(id)) continue;
     const c = cleDe(id);
     fondVus.add(id);   // retirée si la demande échoue (retentée plus tard)
-    if (urls.get(c) || attente.has(c)) continue;
+    const u = urls.get(c);
+    if (u) { if (!chargees.has(u)) connues.push([id, u]); continue; }
+    if (attente.has(c)) continue;
     cles.push(c);
   }
+  cles.connues = connues;
   return cles;
 }
 
@@ -175,21 +201,21 @@ async function ouvrier() {
       await dormir(1000);
     }
     const cles = suivantes(20);
-    if (!cles.length) return;
+    if (!cles.length && !cles.connues.length) return;
     let pause = 0;
     try {
-      const reps = await lot(cles.map((c) => { const [t, id] = c.split("|"); return `/me/drive/items/${id}/thumbnails?select=${t}`; }));
-      const adresses = [];
+      const reps = cles.length ? await lot(cles.map((c) => { const [t, id] = c.split("|"); return `/me/drive/items/${id}/thumbnails?select=${t}`; })) : [];
+      const adresses = [...cles.connues];
       reps.forEach((r, k) => {
         const t = cles[k].split("|")[0], id = cles[k].slice(t.length + 1);
         const u = r ? r.value?.[0]?.[t]?.url || "" : null;
         if (u === null) { fondVus.delete(id); return; }   // échec : retentée plus tard
-        if (u && !urls.has(cles[k])) urls.set(cles[k], u);
+        if (u && !urls.has(cles[k])) { urls.set(cles[k], u); aSauver = true; }
         if (u) adresses.push([id, urls.get(cles[k])]);
       });
       for (let i = 0; i < adresses.length; i += IMAGES_A_LA_FOIS) await Promise.all(adresses.slice(i, i + IMAGES_A_LA_FOIS).map(chargerImage));
       fondFaits += adresses.length;
-      if (reps.every((r) => r === null)) pause = 30000;   // hors ligne ou OneDrive surchargé : on attend
+      if (reps.length && reps.every((r) => r === null)) pause = 30000;   // hors ligne ou OneDrive surchargé : on attend
     } catch { pause = 30000; }
     if (pause) { fondPos = 0; await dormir(pause); }   // les échecs sont repris depuis le début de l'ordre
   }

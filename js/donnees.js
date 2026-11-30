@@ -140,10 +140,22 @@ async function ecrireCopie(brut, aussiBase = false) {
 }
 
 // ------------------------------------------------------------------ chargement
+// Démarrage avec une copie locale (2026-11-30, comme Google Photos) : la grille s'affiche tout de suite avec ce que
+// l'appareil a déjà ; la nouvelle base éventuelle, le classement et les réglages sont vérifiés ensuite (verification,
+// promesse rendue vraie si quelque chose a changé). Avant, l'appli attendait OneDrive (environ 1 s) avant d'afficher.
+export let verification = Promise.resolve(false);
+export let lieuxPrets = Promise.resolve();
 export async function charger(progres = () => {}) {
   // liste des localités (fichier public de l'application, mis en cache) : en parallèle, facultative
   const lieux = chargerLieux().catch((e) => console.warn("noms de lieux indisponibles", e));
   let brut = await lireCopie();
+  if (brut) {
+    construire(brut);
+    etat.reglages = { ...REGLAGES_DEFAUT, ...((await cache.lire("reglages")) || {}) };
+    lieuxPrets = lieux;
+    verification = verifier(brut).catch((e) => { console.warn("vérification des données", e); return false; });
+    return etat;
+  }
   let actuelle = null;
   try { actuelle = (await lireJsonAppli("base/actuelle.json")).donnees; } catch (e) {
     // sans copie locale, impossible d'afficher quoi que ce soit ; avec une copie locale, on continue hors ligne
@@ -175,6 +187,30 @@ export async function charger(progres = () => {}) {
   await chargerReglages();
   await lieux;
   return etat;
+}
+
+// Après un démarrage sur la copie locale : nouvelle base, classement des documents, réglages. Vrai si l'affichage
+// doit être refait. Hors ligne : rien (la copie locale reste).
+async function verifier(brut) {
+  let actuelle;
+  try { actuelle = (await lireJsonAppli("base/actuelle.json")).donnees; } catch { return false; }
+  let change = false;
+  if (actuelle.version !== brut.base.version || actuelle.cree !== brut.base.cree) {
+    try { brut = await telechargerBase(actuelle.version); change = true; }
+    catch (e) { console.warn("nouvelle base indisponible pour le moment, copie locale gardée", e); }
+  }
+  if (actuelle.documents && brut.docsCree !== actuelle.documents) {
+    try {
+      brut.docs = (await lireJsonAppli(`base/${brut.base.version}/documents.json.gz`, { gz: true })).donnees;
+      brut.docsCree = actuelle.documents;
+      await ecrireCopie(brut, true);
+      change = true;
+    } catch (e) { console.warn("classement des documents indisponible", e); }
+  }
+  if (change) construire(brut);
+  const avant = JSON.stringify(etat.reglages);
+  await chargerReglages();
+  return change || JSON.stringify(etat.reglages) !== avant;
 }
 
 export async function telechargerBase(version, progres = () => {}) {
