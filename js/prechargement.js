@@ -25,6 +25,8 @@ export function precharger(ids) {
     x.img.removeAttribute("src");   // interrompt le téléchargement en cours et libère l'image
     images.delete(id);
   }
+  // adresses de toutes les voisines en une seule demande (2026-11-30), puis les images 2 par 2
+  mini.adresses(voulus.filter((id) => !images.has(id)), TAILLE_VISIONNEUSE);
   pomper();
 }
 

@@ -13,7 +13,7 @@ import { sessionPrete } from "./auth.js";
 import { appareil, nomAppareil } from "./outils.js";
 
 // Version du code, notée sur chaque ligne : à changer en même temps que VERSION dans sw.js.
-export const VERSION_APPLI = "2026-11-30c";
+export const VERSION_APPLI = "2026-11-30d";
 const ID = appareil();
 const CLE = "pf.activite";
 // un fichier par appareil et par JOUR, rangé dans le dossier du mois (audit M4 : un fichier du mois entier, réécrit à

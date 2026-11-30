@@ -87,13 +87,29 @@ function fournir(cle, url) {
 
 // Grande image (visionneuse) ou miniature d'une taille donnée.
 const grandes = new Map();
+const grandesEnCours = new Map();   // demandes en cours : une même adresse n'est jamais demandée deux fois à la fois
 export async function adresse(id, taille = "c1600x1600") {
   const cle = id + "|" + taille;
   if (grandes.has(cle)) return grandes.get(cle);
-  const [r] = await lot([`/me/drive/items/${id}/thumbnails?select=${taille}`]);
-  const url = r?.value?.[0]?.[taille]?.url || "";
-  if (url) grandes.set(cle, url);   // pas de mémoire des échecs ni des miniatures pas encore prêtes : redemandées
-  return url;
+  if (grandesEnCours.has(cle)) return grandesEnCours.get(cle);
+  const p = lot([`/me/drive/items/${id}/thumbnails?select=${taille}`]).then(([r]) => {
+    const url = r?.value?.[0]?.[taille]?.url || "";
+    if (url) grandes.set(cle, url);   // pas de mémoire des échecs ni des miniatures pas encore prêtes : redemandées
+    return url;
+  }).finally(() => grandesEnCours.delete(cle));
+  grandesEnCours.set(cle, p);
+  return p;
+}
+// Plusieurs adresses en une seule demande à OneDrive (photos voisines de la visionneuse, 2026-11-30 : demandées une
+// par une, chacune prenait jusqu'à 2 s au téléphone).
+export function adresses(ids, taille = "c1600x1600") {
+  const manquent = ids.filter((id) => !grandes.has(id + "|" + taille) && !grandesEnCours.has(id + "|" + taille));
+  if (!manquent.length) return Promise.resolve();
+  const p = lot(manquent.map((id) => `/me/drive/items/${id}/thumbnails?select=${taille}`)).then((reps) => {
+    reps.forEach((r, k) => { const u = r?.value?.[0]?.[taille]?.url; if (u) grandes.set(manquent[k] + "|" + taille, u); });
+  }).catch(() => {});
+  for (const id of manquent) grandesEnCours.set(id + "|" + taille, p.then(() => grandes.get(id + "|" + taille) || "").finally(() => grandesEnCours.delete(id + "|" + taille)));
+  return p;
 }
 
 // Adresse en échec : oubliée, la prochaine demande en obtient une nouvelle (2026-11-30).

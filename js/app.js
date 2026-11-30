@@ -80,10 +80,21 @@ let regSW = null;
 function surveillerMisesAJour() {
   if (!("serviceWorker" in navigator)) return;
   const avaitControleur = !!navigator.serviceWorker.controller;   // premier passage : rien à recharger
+  // Mise à jour toute seule (question du 2026-11-30 : avant, il fallait toucher « Mettre à jour », et une
+  // application restée ouverte ne cherchait jamais de nouvelle version) :
+  //  - nouvelle version déjà prête à l'ouverture : appliquée tout de suite (rechargement dans la première seconde) ;
+  //  - recherche d'une nouvelle version au retour dans l'application (toutes les 10 min au plus) et toutes les 30 min ;
+  //  - version arrivée pendant l'usage : appliquée dès que l'application passe en arrière-plan, si rien n'est en
+  //    cours (nommer, sélection, envoi, coupe) ; le bouton « Mettre à jour » reste proposé.
+  const debut = Date.now();
+  let derniereRecherche = Date.now();
+  const rechercher = () => { if (Date.now() - derniereRecherche > 10 * 60000) { derniereRecherche = Date.now(); regSW?.update().catch(() => {}); } };
   navigator.serviceWorker.register("sw.js").then((reg) => {
     regSW = reg;
     const proposer = () => {
-      if (reg.waiting && navigator.serviceWorker.controller) message("Une nouvelle version de l'application est prête.", "Mettre à jour", activerMiseAJour, 600000);
+      if (!reg.waiting || !navigator.serviceWorker.controller) return;
+      if (Date.now() - debut < 4000) { activerMiseAJour(); return; }   // à l'ouverture : sans rien demander
+      message("Une nouvelle version de l'application est prête.", "Mettre à jour", activerMiseAJour, 600000);
     };
     proposer();
     reg.addEventListener("updatefound", () => {
@@ -91,6 +102,12 @@ function surveillerMisesAJour() {
       w?.addEventListener("statechange", () => { if (w.state === "installed") proposer(); });
     });
   }).catch(() => {});
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") { rechercher(); return; }
+    const occupeMaj = $("#nommer").open || modeSelection || envoi.ouvert() || envoi.lotOuvert() || !$("#coupe").hidden;
+    if (regSW?.waiting && navigator.serviceWorker.controller && !occupeMaj) activerMiseAJour();
+  });
+  setInterval(() => { if (document.visibilityState === "visible") rechercher(); }, 30 * 60000);
   let recharge = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
     if (avaitControleur && !recharge) { recharge = true; location.reload(); }
@@ -121,6 +138,7 @@ async function demarrer() {
   } catch (e) { probleme(e); return; }
   montrer("#appli");
   rafraichir();
+  mesurerGrille();
   nomsPrets.then((ok) => { if (ok && N.appliquer()) { comptes = null; donneesChangees(); rafraichirFond(); } });
   // noms proposés recalculés (propositions.js), partagés entre appareils
   P.charger().then(() => { if (P.nombre()) { J.appliquer(); donneesChangees(); rafraichirFond(); } }).catch((e) => console.warn("propositions", e));
@@ -837,12 +855,17 @@ function messageErreur(e) {
   return /[à-ÿ]/i.test(m) ? m : "erreur inattendue";   // message déjà en français, sinon générique
 }
 let minuterieToast = null;
-function message(texte, bouton, action, duree = 12000) {
+// autre : second bouton facultatif { bouton, action } (par exemple « Refuser », 2026-11-30)
+function message(texte, bouton, action, duree = 12000, autre = null) {
   $("#toast-texte").textContent = texte;
   const b = $("#toast-bouton");
   b.hidden = !bouton;
   b.textContent = bouton || "";
   b.onclick = bouton ? () => { $("#toast").hidden = true; action(); } : null;
+  const b2 = $("#toast-bouton2");
+  b2.hidden = !autre;
+  b2.textContent = autre?.bouton || "";
+  b2.onclick = autre ? () => { $("#toast").hidden = true; autre.action?.(); } : null;
   $("#toast").hidden = false;
   clearTimeout(minuterieToast);
   minuterieToast = setTimeout(() => { $("#toast").hidden = true; }, duree);
@@ -1465,6 +1488,9 @@ function proposerSoiree() {
   if (!p0) return;
   const soiree = photosSoiree(p0);
   if (soiree.length < 2) return;
+  // « Refuser » (2026-11-30) : plus proposé pour cette soirée pendant la séance
+  const cleSoiree = soiree.map((p) => p.id).sort()[0] + "|" + soiree.length;
+  if (soireesRefusees.has(cleSoiree)) return;
   // au téléphone en données mobiles, pas de proposition (elle téléchargerait ≈ 34 Mo d'empreintes ; audit n° 19)
   if (TELEPHONE && navigator.connection?.type === "cellular") return;
   let essais = 0;
@@ -1472,10 +1498,12 @@ function proposerSoiree() {
     // un message avec « Annuler » (nom qu'on vient de donner) est encore affiché : on attend qu'il se ferme (audit n° 10)
     if (!$("#toast").hidden && !$("#toast-bouton").hidden && $("#toast-bouton").textContent === "Annuler" && ++essais < 20) { setTimeout(poser, 1000); return; }
     message(`Vous avez nommé des visages sur une photo. Mettre à jour la reconnaissance des ${nf.format(soiree.length)} photos de la même soirée ?`, "Mettre à jour",
-      () => recalculer(soiree, { soiree, titre: "Reconnaissance de la soirée" }), 15000);
+      () => recalculer(soiree, { soiree, titre: "Reconnaissance de la soirée" }), 15000,
+      { bouton: "Refuser", action: () => soireesRefusees.add(cleSoiree) });
   };
   poser();
 }
+const soireesRefusees = new Set();
 // Déconnexion : efface de l'appareil la copie des données (liste, noms, empreintes des visages, modèles, réglages
 // locaux) et ferme la session Microsoft du navigateur. Rien n'est supprimé dans OneDrive.
 async function seDeconnecterTout(demander = true) {
@@ -1644,8 +1672,11 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   // grande image préchargée → affichée d'emblée ; sinon la vignette est montrée dans le cadre aux proportions de la
   // photo (largeur et hauteur connues), recadrée comme dans la grille, jusqu'à l'arrivée de la grande image.
   const grande = p.ty === "i" && prete(p.id) ? mini.adresseConnue(p.id, TAILLE_VISIONNEUSE) : null;
+  // la grande image de la photo affichée est demandée AVANT celles des voisines (2026-11-30 : elle passait après)
+  const tOuvrir = performance.now();
+  const adressePrincipale = p.ty === "i" && !grande ? mini.adresse(p.id, TAILLE_VISIONNEUSE).catch(() => "") : null;
   formeAttente(img, null);
-  if (grande) img.src = grande;
+  if (grande) { img.src = grande; mesurerVis(0); }
   else {
     const petite = mini.connue(p.id);
     if (petite) { formeAttente(img, p); img.src = petite; }
@@ -1718,7 +1749,8 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   voisines.push(vliste[i - sensVu]);
   precharger(voisines.filter((x) => x && x.ty === "i" && x.id !== p.id).map((x) => x.id));
   if (p.ty === "v") { video.lire(p, img); if (video.lisible(p)) return; }   // lecteur intégré (la vignette reste en attendant) ; format illisible : grand aperçu
-  let u = await mini.adresse(p.id, TAILLE_VISIONNEUSE).catch(() => "");   // échec : la vignette déjà affichée reste
+  if (grande) return;
+  let u = await (adressePrincipale || mini.adresse(p.id, TAILLE_VISIONNEUSE).catch(() => ""));   // échec : la vignette déjà affichée reste
   // échec (réseau du téléphone…) : un nouvel essai 2 s plus tard (2026-11-29), puis un message si rien n'est affiché
   if (!u && courantId === p.id) {
     await new Promise((ok) => setTimeout(ok, 2000));
@@ -1727,12 +1759,15 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   if (courantId === p.id && u) {   // toujours la photo affichée (identifiant), jamais une préchargée voisine
     // la vignette d'attente reste jusqu'à ce que la grande image soit prête, puis le cadre reprend sa taille naturelle
     if (attenteGrande) img.removeEventListener("load", attenteGrande);
-    attenteGrande = null;
-    if (img.classList.contains("attente")) {
-      const pret = () => { if (img.currentSrc !== u && img.src !== u) return; img.removeEventListener("load", pret); attenteGrande = null; if (courantId === p.id) { formeAttente(img, null); placerCadres(); } };
-      attenteGrande = pret;
-      img.addEventListener("load", pret);
-    }
+    const attente = img.classList.contains("attente");
+    const pret = () => {
+      if (img.currentSrc !== u && img.src !== u) return;
+      img.removeEventListener("load", pret); attenteGrande = null;
+      mesurerVis(performance.now() - tOuvrir);
+      if (courantId === p.id && attente) { formeAttente(img, null); placerCadres(); }
+    };
+    attenteGrande = pret;
+    img.addEventListener("load", pret);
     img.src = u;
   }
   else if (courantId === p.id && !img.getAttribute("src")) message("Cette photo n'a pas pu être chargée (réseau ?) : revenez-y dans un instant, ou touchez « Ouvrir dans OneDrive ».");
@@ -1803,6 +1838,32 @@ async function ouvrirOneDrive(id) {
     const it = await graph(`/me/drive/items/${id}?$select=webUrl`);
     window.open(it.webUrl, "_blank", "noopener");
   } catch (e) { message("Impossible d'ouvrir OneDrive : " + messageErreur(e) + "."); }
+}
+// Mesures de vitesse (2026-11-30, « l'affichage des photos est encore extrêmement long » au téléphone) : temps entre
+// l'ouverture d'une photo et l'affichage de sa grande image, et temps du premier écran de la grille au démarrage.
+// Notées dans le journal d'activité (« mesure ») quand l'application passe en arrière-plan.
+const mesuresVis = [];
+let mesureGrille = null;
+function mesurerVis(ms) { if (mesuresVis.length < 500) mesuresVis.push(Math.round(ms)); }
+function noterMesures() {
+  if (!mesuresVis.length && mesureGrille === null) return;
+  const t = [...mesuresVis].sort((a, b) => a - b), med = t[Math.floor(t.length / 2)];
+  const reseau = navigator.connection?.type || navigator.connection?.effectiveType || "?";
+  noter("mesure", [mesureGrille !== null ? `premier écran de la grille en ${(mesureGrille / 1000).toFixed(1)} s` : null,
+    t.length ? `visionneuse : ${t.length} photo${t.length > 1 ? "s" : ""}, ${t.filter((x) => x < 100).length} déjà prête${t.length > 1 ? "s" : ""}, médiane ${(med / 1000).toFixed(1)} s, `
+      + `plus lente ${(t[t.length - 1] / 1000).toFixed(1)} s, plus de 2 s : ${t.filter((x) => x > 2000).length}` : null, `réseau ${reseau}`].filter(Boolean).join(" ; "));
+  mesuresVis.length = 0; mesureGrille = null;
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") noterMesures(); });
+// premier écran de la grille : toutes les vignettes visibles affichées (depuis le début du chargement de la page)
+function mesurerGrille() {
+  const t0 = Date.now();
+  const regarder = () => {
+    const v = [...document.querySelectorAll("#grille .vignette")];
+    if (v.length && v.every((x) => x.style.backgroundImage || x.classList.contains("sans"))) { mesureGrille = performance.now(); return; }
+    if (Date.now() - t0 < 60000) setTimeout(regarder, 200);
+  };
+  regarder();
 }
 // Cadre de la vignette d'attente aux proportions de la photo (p = null : retour à la taille naturelle de l'image).
 let attenteGrande = null;   // écouteur « grande image arrivée » de la photo affichée

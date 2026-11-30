@@ -123,12 +123,34 @@ export const apresConstruction = [];
 // dizaines de Mo, écrite une fois par export) et « suivi » (changements reçus depuis, jeton delta, suppressions : petit,
 // réécrit à chaque synchronisation ou suppression). Le suivi porte la date de sa base : un suivi d'une autre base est ignoré.
 const SUIVI = ["ajouts", "supprimes", "dossiersMaj", "delta", "majLe"];
+// Éléments reçus de OneDrive : seulement les champs utilisés (2026-11-30). Avec les noms inscrits dans 15 000 photos,
+// le « suivi » d'un téléphone gardait 15 000 éléments complets (plusieurs dizaines de Mo), réécrits à chaque
+// synchronisation, donc chaque minute depuis la version 30a : très lent au téléphone.
+function compacter(it) {
+  const ph = it.photo, loc = it.location, im = it.image || it.video;
+  return { id: it.id, name: it.name, size: it.size, file: it.file ? { mimeType: it.file.mimeType } : undefined,
+    parentReference: { id: it.parentReference?.id },
+    photo: ph ? { takenDateTime: ph.takenDateTime, cameraMake: ph.cameraMake, cameraModel: ph.cameraModel } : undefined,
+    location: loc ? { latitude: loc.latitude, longitude: loc.longitude } : undefined,
+    [it.video ? "video" : "image"]: im ? { width: im.width, height: im.height } : (it.image ? {} : undefined),
+    fileSystemInfo: it.fileSystemInfo ? { lastModifiedDateTime: it.fileSystemInfo.lastModifiedDateTime } : undefined,
+    createdDateTime: it.createdDateTime };
+}
 async function lireCopie() {
   const b = await cache.lire("base");
   if (b) {
     const s = await cache.lire("suivi");
     const suivi = s && s.baseCree === b.base.cree ? s : { ajouts: {}, supprimes: [], dossiersMaj: {}, delta: b.base.delta, majLe: b.base.cree };
-    return { ...b, ...Object.fromEntries(SUIVI.map((k) => [k, suivi[k]])) };
+    // repère de synchronisation plus récent écrit seul (synchronisation sans changement) : il remplace celui du suivi
+    const j = await cache.lire("jeton");
+    if (j && j.baseCree === b.base.cree && j.majLe >= suivi.majLe) { suivi.delta = j.delta; suivi.majLe = j.majLe; }
+    const brut = { ...b, ...Object.fromEntries(SUIVI.map((k) => [k, suivi[k]])) };
+    // copie d'avant la version 30d : éléments complets, allégés une fois
+    if (brut.ajouts && !s?.compacte) {
+      for (const [id, it] of Object.entries(brut.ajouts)) brut.ajouts[id] = compacter(it);
+      ecrireCopie(brut).catch(() => {});
+    }
+    return brut;
   }
   const ancien = await cache.lire("brut");   // copie d'avant le 2026-11-29, en un seul bloc : séparée une fois
   if (ancien) { await ecrireCopie(ancien, true); await cache.ecrire("brut", null); }
@@ -136,8 +158,10 @@ async function lireCopie() {
 }
 async function ecrireCopie(brut, aussiBase = false) {
   if (aussiBase) await cache.ecrire("base", { base: brut.base, vis: brut.vis, dos: brut.dos, docs: brut.docs, docsCree: brut.docsCree });
-  await cache.ecrire("suivi", { baseCree: brut.base.cree, ...Object.fromEntries(SUIVI.map((k) => [k, brut[k]])) });
+  await cache.ecrire("suivi", { baseCree: brut.base.cree, compacte: true, ...Object.fromEntries(SUIVI.map((k) => [k, brut[k]])) });
+  await ecrireJeton(brut);
 }
+const ecrireJeton = (brut) => cache.ecrire("jeton", { baseCree: brut.base.cree, delta: brut.delta, majLe: brut.majLe });
 
 // ------------------------------------------------------------------ chargement
 // Démarrage avec une copie locale (2026-11-30, comme Google Photos) : la grille s'affiche tout de suite avec ce que
@@ -261,6 +285,7 @@ export async function remettre(ids) {
 // ------------------------------------------------------------------ synchronisation (delta)
 const CHAMPS = "id,name,size,file,folder,photo,location,image,video,parentReference,deleted,fileSystemInfo,createdDateTime";
 
+let nbDossiersMajEcrits = -1;   // dossiers vus par le suivi écrit (un dossier revu sans changement reste à écrire une fois)
 // Bilan de la dernière synchronisation : nouvelles photos ou vidéos (jamais vues sur cet appareil).
 let bilan = { nouvelles: 0 };
 export const derniereSynchroInfo = () => bilan;
@@ -308,7 +333,7 @@ export async function synchroniser(progres = () => {}) {
         const infosArrivees = connu && !connu.cat && ((it.photo?.takenDateTime && connu.dsrc !== "o") || (it.location && connu.lat == null));
         if (revenu || !connu || infosArrivees || connu.dos !== it.parentReference?.id || connu.nom !== it.name || connu.taille !== it.size) {
           if (!connu && !brut.ajouts[it.id]) nouvelles++;
-          brut.ajouts[it.id] = it;
+          brut.ajouts[it.id] = compacter(it);
           n++;
         }
       }
@@ -328,8 +353,11 @@ export async function synchroniser(progres = () => {}) {
   brut.supprimes = [...final];
   brut.majLe = new Date().toISOString().slice(0, 19);
   etat.majLe = brut.majLe;
-  await ecrireCopie(brut);
-  // rien de nouveau (cas de la synchronisation de chaque minute) : pas de reconstruction des 100 000 photos
+  // rien de nouveau (cas de la synchronisation de chaque minute) : seul le repère est écrit (quelques octets), et
+  // pas de reconstruction des 100 000 photos
+  const change = n || complet || supChange || dossierChange || Object.keys(brut.dossiersMaj).length !== nbDossiersMajEcrits;
+  if (change) { await ecrireCopie(brut); nbDossiersMajEcrits = Object.keys(brut.dossiersMaj).length; }
+  else await ecrireJeton(brut);
   if (n || complet || supChange || dossierChange) construire(brut);
   bilan = { nouvelles };
   return n;
