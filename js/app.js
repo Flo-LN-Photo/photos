@@ -1,7 +1,7 @@
 // Interface : grille par mois (défilement virtuel), recherche par nom, filtres, visionneuse, personnes, événements.
 import * as auth from "./auth.js";
 import { CONFIG } from "./config.js";
-import { etat, charger, synchroniser, telechargerBase, retirer, remettre } from "./donnees.js";
+import { etat, charger, synchroniser, derniereSynchroInfo, telechargerBase, retirer, remettre } from "./donnees.js";
 import { mettreALaCorbeille, restaurer } from "./suppression.js";
 import { deriver, filtrer, criteresVides, categories, comptesPersonnes, nomsDe, invalider } from "./filtres.js";
 import * as mini from "./miniatures.js";
@@ -20,7 +20,7 @@ import * as video from "./video.js";
 import * as nommer from "./ecran-nommer.js";
 import * as zoom from "./zoom.js";
 import { noter, VERSION_APPLI, arreter as arreterActivite } from "./activite.js";
-import { precharger, nombreDevant, TAILLE_VISIONNEUSE } from "./prechargement.js";
+import { precharger, nombreDevant, prete, TAILLE_VISIONNEUSE } from "./prechargement.js";
 import { idsDePlage } from "./plage.js";
 import * as papiers from "./papiers.js";
 import * as musique from "./musique.js";
@@ -367,27 +367,62 @@ $("#reglage-analyse").addEventListener("change", (e) => {
   noter("reglage", `Analyse des nouvelles photos sur cet appareil : « ${e.target.value} »`);
   analyseFond();
 });
-// Retour au premier plan après un moment : nouvelles photos de OneDrive et décisions des autres appareils.
-let dernierRetour = Date.now();
+// Nouvelles photos de OneDrive au plus vite (demande du 2026-11-30 : « je dois attendre assez longtemps pour voir les
+// photos que je viens de prendre », comme Google Photos ou OneDrive) : avant, seulement à l'ouverture et au retour après
+// 5 minutes. Maintenant :
+//  - toutes les minutes tant que l'application est à l'écran (2 minutes en données mobiles) ; une demande sans
+//    changement coûte une seule requête à OneDrive ;
+//  - dès le retour au premier plan (après 20 s d'absence) ;
+//  - en tirant la grille vers le bas quand elle est tout en haut (téléphone), ou par le menu ⋮.
+// Les décisions des autres appareils (journaux) suivent au retour après 5 minutes, comme avant.
+const SYNCHRO_WIFI = 60000, SYNCHRO_MOBILE = 120000, SYNCHRO_RETOUR = 20000;
+let dernierRetour = Date.now(), derniereSynchro = 0;
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible" || $("#appli").hidden || Date.now() - dernierRetour < 5 * 60000) return;
+  if (document.visibilityState !== "visible" || $("#appli").hidden) return;
+  if (Date.now() - derniereSynchro > SYNCHRO_RETOUR) synchroniserDiscret();
+  if (Date.now() - dernierRetour < 5 * 60000) return;
   dernierRetour = Date.now();
-  synchroniserDiscret();
   idees.reprendre();
   albums.rafraichir();
   J.charger({ autresSeulement: true }).then(() => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond(); }).catch(() => {});
 });
+setInterval(() => {
+  if (document.visibilityState !== "visible" || $("#appli").hidden || !navigator.onLine) return;
+  const pas = navigator.connection?.type === "cellular" || navigator.connection?.saveData ? SYNCHRO_MOBILE : SYNCHRO_WIFI;
+  if (Date.now() - derniereSynchro >= pas - 1000) synchroniserDiscret();
+}, 15000);
 
-async function synchroniserDiscret(signaler = false) {
+// Une seule synchronisation à la fois ; une demande pendant qu'une autre tourne la relance juste après.
+let synchroEnCours = null, synchroEncore = false, synchroSignaler = false, erreurSynchroNotee = 0;
+function synchroniserDiscret(signaler = false) {
+  synchroSignaler ||= signaler;
+  if (synchroEnCours) { synchroEncore = true; return synchroEnCours; }
+  synchroEnCours = (async () => {
+    do { synchroEncore = false; const s = synchroSignaler; synchroSignaler = false; await uneSynchro(s); } while (synchroEncore);
+  })().finally(() => { synchroEnCours = null; });
+  return synchroEnCours;
+}
+async function uneSynchro(signaler) {
+  derniereSynchro = Date.now();
   $("#resume").classList.add("synchro");
   try {
     const n = await synchroniser();
-    if (n) { donneesChangees(); rafraichirFond(); analyseFond(); noter("synchronisation", `${nf.format(n)} changement${n > 1 ? "s" : ""} reçu${n > 1 ? "s" : ""} de OneDrive`); }
-    if (signaler) message(n ? `${nf.format(n)} changement${n > 1 ? "s" : ""} reçu${n > 1 ? "s" : ""} de OneDrive.` : "Tout est à jour.");
+    const nouvelles = derniereSynchroInfo().nouvelles;
+    if (n) {
+      donneesChangees(); rafraichirFond(); analyseFond();
+      noter("synchronisation", `${nf.format(n)} changement${n > 1 ? "s" : ""} reçu${n > 1 ? "s" : ""} de OneDrive` + (nouvelles ? ` (${nf.format(nouvelles)} nouvelle${nouvelles > 1 ? "s" : ""} photo${nouvelles > 1 ? "s" : ""} ou vidéo${nouvelles > 1 ? "s" : ""})` : ""));
+    }
+    if (nouvelles && !signaler) {
+      message(`${nf.format(nouvelles)} nouvelle${nouvelles > 1 ? "s" : ""} photo${nouvelles > 1 ? "s" : ""} ou vidéo${nouvelles > 1 ? "s" : ""} reçue${nouvelles > 1 ? "s" : ""} de OneDrive.`,
+        "Voir", () => { if (!$("#visionneuse").hidden) return; versPhotos(() => { conteneur.scrollTop = 0; dessiner(); }); });
+    }
+    if (signaler) message(nouvelles ? `${nf.format(nouvelles)} nouvelle${nouvelles > 1 ? "s" : ""} photo${nouvelles > 1 ? "s" : ""} ou vidéo${nouvelles > 1 ? "s" : ""}.`
+      : n ? `${nf.format(n)} changement${n > 1 ? "s" : ""} reçu${n > 1 ? "s" : ""} de OneDrive.` : "Tout est à jour.");
   } catch (e) {
     console.warn("synchronisation", e);
-    if (signaler || navigator.onLine) message("Synchronisation impossible : " + messageErreur(e) + ". Nouvel essai à la prochaine ouverture.");
-    if (navigator.onLine) noter("erreur", "Synchronisation impossible : " + messageErreur(e));
+    if (signaler) message("Synchronisation impossible : " + messageErreur(e) + ". Nouvel essai dans une minute.");
+    // noté au plus une fois par demi-heure (la synchronisation est retentée chaque minute)
+    if (navigator.onLine && Date.now() - erreurSynchroNotee > 30 * 60000) { erreurSynchroNotee = Date.now(); noter("erreur", "Synchronisation impossible : " + messageErreur(e)); }
   }
   $("#resume").classList.remove("synchro");
   majInfosMenu();
@@ -424,6 +459,35 @@ function changerTaille(t) {
   taille = t;
   try { localStorage.setItem("pf.taille", t); } catch { /* rien */ }
   const r = premierVisible(); miseEnPage(); viderRendu(); allerA(r); majFrise();
+}
+
+// Tirer la grille vers le bas, quand elle est tout en haut, pour aller chercher les nouvelles photos (téléphone,
+// comme Google Photos ; 2026-11-30). Une pastille suit le doigt ; au-delà de 70 px, le relâcher synchronise.
+{
+  const pastille = el("div", { id: "tirer", "aria-hidden": "true" }, "↓");
+  conteneur.append(pastille);
+  let y0 = null, dy = 0;
+  conteneur.addEventListener("touchstart", (e) => {
+    y0 = conteneur.scrollTop <= 0 && e.touches.length === 1 && !modeSelection ? e.touches[0].clientY : null; dy = 0;
+  }, { passive: true });
+  conteneur.addEventListener("touchmove", (e) => {
+    if (y0 === null) return;
+    dy = e.touches[0].clientY - y0;
+    if (dy <= 0 || conteneur.scrollTop > 0) { pastille.classList.remove("visible"); return; }
+    pastille.classList.add("visible");
+    pastille.classList.toggle("pret", dy > 70);
+    pastille.textContent = dy > 70 ? "↻" : "↓";
+    pastille.style.transform = `translate(-50%, ${Math.min(dy, 110) * 0.6}px)`;
+  }, { passive: true });
+  const fin = () => {
+    if (y0 !== null && dy > 70 && conteneur.scrollTop <= 0) {
+      pastille.classList.add("tourne");
+      synchroniserDiscret(true).finally(() => { pastille.classList.remove("visible", "pret", "tourne"); pastille.style.transform = ""; });
+    } else { pastille.classList.remove("visible", "pret"); pastille.style.transform = ""; }
+    y0 = null; dy = 0;
+  };
+  conteneur.addEventListener("touchend", fin, { passive: true });
+  conteneur.addEventListener("touchcancel", fin, { passive: true });
 }
 
 function miseEnPage() {
@@ -552,11 +616,27 @@ function dessiner() {
 
 // Vignette de la grille. Échec de la demande (réseau du téléphone, OneDrive surchargé) : nouvel essai après 3, 6 puis
 // 9 s tant que la vignette est affichée ; avant le 2026-11-29 elle restait vide, comme une photo sans aperçu.
+// Pas encore d'aperçu chez OneDrive (photo qui vient d'arriver, 2026-11-30) : nouvel essai après 10, 30 puis 90 s.
+// L'image elle-même peut aussi échouer chez OneDrive (mesuré le 2026-11-30 : 2 à 14 sur 40 lors de certains essais,
+// 0 sur 30 à d'autres) ; une image de fond ne signale rien : on la charge d'abord, et en cas d'échec on redemande une
+// nouvelle adresse.
 function vignetteDe(c, id, essai = 0) {
   mini.demander(id, (u) => {
-    if (u) c.style.backgroundImage = `url("${u}")`;
-    else if (u === "" || essai >= 3) c.classList.add("sans");
-    else setTimeout(() => { if (c.isConnected) vignetteDe(c, id, essai + 1); }, 3000 * (essai + 1));
+    if (u) {
+      const i = new Image();
+      i.referrerPolicy = "no-referrer";
+      i.onload = () => { mini.noterChargee(u); c.style.backgroundImage = `url("${u}")`; c.classList.remove("sans"); };
+      i.onerror = () => {
+        mini.oublier(id);
+        if (essai >= 3) c.classList.add("sans");
+        else setTimeout(() => { if (c.isConnected) vignetteDe(c, id, essai + 1); }, 2000 * (essai + 1));
+      };
+      i.src = u;
+      return;
+    }
+    if (essai >= 3) { c.classList.add("sans"); return; }
+    if (u === "") c.classList.add("sans");
+    setTimeout(() => { if (c.isConnected) vignetteDe(c, id, essai + 1); }, u === "" ? 10000 * 3 ** essai : 3000 * (essai + 1));
   });
 }
 
@@ -593,9 +673,8 @@ function ligneElement(L) {
     });
     c.addEventListener("contextmenu", (ev) => { if (modeSelection || appuiLongFait) ev.preventDefault(); });
     const deja = mini.connue(p.id);
-    if (deja) c.style.backgroundImage = `url("${deja}")`;
-    else if (deja === undefined) vignetteDe(c, p.id);
-    else c.classList.add("sans");
+    if (deja && mini.chargee(deja)) c.style.backgroundImage = `url("${deja}")`;
+    else vignetteDe(c, p.id);
     e.append(c);
   }
   return e;
@@ -1541,8 +1620,17 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   img.removeAttribute("src");
   img.hidden = false;
   video.arreter();
-  const petite = mini.connue(p.id);
-  if (petite) img.src = petite;
+  // Idée du 2026-11-30 : « le format s'adapte seulement après quelques millisecondes ». La petite vignette de la grille
+  // est carrée (recadrée) : affichée en attendant, elle changeait de forme à l'arrivée de la grande image. Maintenant :
+  // grande image préchargée → affichée d'emblée ; sinon la vignette est montrée dans le cadre aux proportions de la
+  // photo (largeur et hauteur connues), recadrée comme dans la grille, jusqu'à l'arrivée de la grande image.
+  const grande = p.ty === "i" && prete(p.id) ? mini.adresseConnue(p.id, TAILLE_VISIONNEUSE) : null;
+  formeAttente(img, null);
+  if (grande) img.src = grande;
+  else {
+    const petite = mini.connue(p.id);
+    if (petite) { formeAttente(img, p); img.src = petite; }
+  }
   $("#btn-album-vis").classList.toggle("actif", albums.contient(p.id));
   $("#vis-visages").replaceChildren();
   nomSurligne = null; clearTimeout(minuterieSurligne); modeAjout(false, true);
@@ -1598,7 +1686,7 @@ async function ouvrir(i, sens = 0, garderListe = false) {
       if (j >= 0) ouvrir(j, 0, true); else retour();
     } }, `Retirer de l'album « ${albums.albumOuvert()} »`)) : null,
     el("p", {}, el("b", {}, p.nom), " — ", pr.chemin.replace(/^Images\/?/, "") || "Images"),
-    el("p", { class: "petit" }, [p.date ? (p.dsrc === "f" ? `Fichier modifié le ${p.date.replace("T", " à ")} (date de prise de vue inconnue)`
+    el("p", { class: "petit" }, [p.date ? (p.dsrc === "f" || p.dsrc === "r" ? `Fichier modifié le ${p.date.replace("T", " à ")} (date de prise de vue inconnue)`
       : !p.dt ? `Date de l'appareil : ${p.date.replace("T", " à ")} (sans doute fausse)`
       : `Prise le ${p.date.replace("T", " à ")}${p.dsrc === "n" ? " (d'après le nom du fichier)" : ""}`) : "", p.app, pr.wa ? "WhatsApp" : null, pr.tel ? "téléphone " + de(pr.tel) : null, pr.ac ? etat.reglages.libelle_ac : null,
       pr.admin === "document" ? "document" : pr.admin === "capture" ? "capture d'écran" : null].filter(Boolean).join(" · ")),
@@ -1617,7 +1705,17 @@ async function ouvrir(i, sens = 0, garderListe = false) {
     await new Promise((ok) => setTimeout(ok, 2000));
     if (courantId === p.id) u = await mini.adresse(p.id, TAILLE_VISIONNEUSE).catch(() => "");
   }
-  if (courantId === p.id && u) img.src = u;   // toujours la photo affichée (identifiant), jamais une préchargée voisine
+  if (courantId === p.id && u) {   // toujours la photo affichée (identifiant), jamais une préchargée voisine
+    // la vignette d'attente reste jusqu'à ce que la grande image soit prête, puis le cadre reprend sa taille naturelle
+    if (attenteGrande) img.removeEventListener("load", attenteGrande);
+    attenteGrande = null;
+    if (img.classList.contains("attente")) {
+      const pret = () => { if (img.currentSrc !== u && img.src !== u) return; img.removeEventListener("load", pret); attenteGrande = null; if (courantId === p.id) { formeAttente(img, null); placerCadres(); } };
+      attenteGrande = pret;
+      img.addEventListener("load", pret);
+    }
+    img.src = u;
+  }
   else if (courantId === p.id && !img.getAttribute("src")) message("Cette photo n'a pas pu être chargée (réseau ?) : revenez-y dans un instant, ou touchez « Ouvrir dans OneDrive ».");
 }
 // Nom sous la photo (demande du 2026-11-29) : à la souris, le survoler encadre le visage de la personne ; au
@@ -1669,11 +1767,33 @@ async function ouvrirOneDrive(id) {
     window.open(it.webUrl, "_blank", "noopener");
   } catch (e) { message("Impossible d'ouvrir OneDrive : " + messageErreur(e) + "."); }
 }
+// Cadre de la vignette d'attente aux proportions de la photo (p = null : retour à la taille naturelle de l'image).
+let attenteGrande = null;   // écouteur « grande image arrivée » de la photo affichée
+function formeAttente(img, p) {
+  const r = p && p.w > 0 && p.h > 0 ? p.w / p.h : 0;
+  const zone = $("#vis-cadre");
+  if (!r || !zone.clientWidth || !zone.clientHeight) { Object.assign(img.style, { width: "", height: "", objectFit: "" }); img.classList.remove("attente"); return; }
+  const W = zone.clientWidth, H = zone.clientHeight;
+  const w = Math.min(W, H * r), h = w / r;
+  Object.assign(img.style, { width: Math.round(w) + "px", height: Math.round(h) + "px", objectFit: "cover" });
+  img.classList.add("attente");
+}
 function placerCadres() {
   const img = $("#vis-img"), o = $("#vis-visages");
   Object.assign(o.style, { left: img.offsetLeft + "px", top: img.offsetTop + "px", width: img.offsetWidth + "px", height: img.offsetHeight + "px" });
 }
 $("#vis-img").addEventListener("load", placerCadres);
+// grande image en échec chez OneDrive (2026-11-30) : une nouvelle adresse, une fois par photo
+let reessaiGrande = null;
+$("#vis-img").addEventListener("error", async () => {
+  const img = $("#vis-img"), id = courantId, src = img.getAttribute("src");
+  if (!id || !src || src !== mini.adresseConnue(id, TAILLE_VISIONNEUSE) || reessaiGrande === id) return;
+  reessaiGrande = id;
+  mini.oublier(id, TAILLE_VISIONNEUSE);
+  const u = await mini.adresse(id, TAILLE_VISIONNEUSE).catch(() => "");
+  if (courantId === id && u) img.src = u;
+  else if (courantId === id) message("Cette photo n'a pas pu être chargée (réseau ?) : revenez-y dans un instant, ou touchez « Ouvrir dans OneDrive ».");
+});
 window.addEventListener("resize", placerCadres);
 function fermer() {
   if (photoModifiee) proposerSoiree();

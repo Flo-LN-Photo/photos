@@ -83,6 +83,9 @@ function construire(brut) {
     if (sup.has(it.id)) continue;
     const ancien = parId.get(it.id);
     const n = photoDepuisOneDrive(it);
+    // photo arrivée depuis l'export sans aucune date (ni prise de vue, ni nom) : la date de son fichier sert au tri
+    // (« r ») pour qu'elle apparaisse avec les récentes et non tout en bas de la grille (2026-11-30)
+    if (!ancien && n.dsrc === "f") n.dsrc = "r";
     if (ancien) { n.c = ancien.c; n.cat = ancien.cat; if (ancien.dsrc === "e") { n.date = ancien.date; n.dsrc = "e"; } n.app ||= ancien.app; n.lat ??= ancien.lat; n.lon ??= ancien.lon; }
     parId.set(it.id, n);
   }
@@ -222,9 +225,14 @@ export async function remettre(ids) {
 // ------------------------------------------------------------------ synchronisation (delta)
 const CHAMPS = "id,name,size,file,folder,photo,location,image,video,parentReference,deleted,fileSystemInfo,createdDateTime";
 
+// Bilan de la dernière synchronisation : nouvelles photos ou vidéos (jamais vues sur cet appareil).
+let bilan = { nouvelles: 0 };
+export const derniereSynchroInfo = () => bilan;
+
 export async function synchroniser(progres = () => {}) {
   const brut = etat._brut;
-  let url = brut.delta, n = 0, pages = 0, complet = false;
+  let url = brut.delta, n = 0, pages = 0, complet = false, nouvelles = 0, dossierChange = false;
+  bilan = { nouvelles: 0 };
   const vus = new Set();
   // photos retirées : un élément qui revient (restauré depuis la corbeille, remis dans Images) en ressort.
   // Les changements décidés ici sont notés à part et appliqués à la fin sur l'état du moment : une suppression ou une
@@ -247,15 +255,23 @@ export async function synchroniser(progres = () => {}) {
         else { sup.add(it.id); ajoutesSup.add(it.id); retiresSup.delete(it.id); }
         n++;
       } else if (it.folder) {
-        if (it.id !== etat.racine) brut.dossiersMaj[it.id] = [it.name, it.parentReference?.id];
+        const d = [it.name, it.parentReference?.id], avant = etat.dossiers.get(it.id);
+        if (it.id !== etat.racine) {
+          if (!avant || avant[0] !== d[0] || avant[1] !== d[1]) dossierChange = true;
+          brut.dossiersMaj[it.id] = d;
+        }
       } else if (it.file) {
         const mime = it.file.mimeType || "";
         if (!(it.image || it.video || it.photo || mime.startsWith("image/") || mime.startsWith("video/"))) continue;
         const revenu = sup.delete(it.id);
         if (revenu) { retiresSup.add(it.id); ajoutesSup.delete(it.id); }
         const connu = etat.parId.get(it.id);
-        // un élément connu revient dans le delta s'il a changé (déplacé, renommé, modifié) ou s'il a été restauré
-        if (revenu || !connu || connu.dos !== it.parentReference?.id || connu.nom !== it.name || connu.taille !== it.size) {
+        // un élément connu revient dans le delta s'il a changé (déplacé, renommé, modifié) ou s'il a été restauré ;
+        // pour une photo récente, aussi quand OneDrive a fini de lire ses informations (date de prise de vue, lieu),
+        // souvent quelques minutes après son arrivée (2026-11-30)
+        const infosArrivees = connu && !connu.cat && ((it.photo?.takenDateTime && connu.dsrc !== "o") || (it.location && connu.lat == null));
+        if (revenu || !connu || infosArrivees || connu.dos !== it.parentReference?.id || connu.nom !== it.name || connu.taille !== it.size) {
+          if (!connu && !brut.ajouts[it.id]) nouvelles++;
           brut.ajouts[it.id] = it;
           n++;
         }
@@ -272,9 +288,13 @@ export async function synchroniser(progres = () => {}) {
   const final = new Set(brut.supprimes);   // état actuel (l'appareil a pu supprimer ou restaurer pendant ce temps)
   for (const id of ajoutesSup) final.add(id);
   for (const id of retiresSup) final.delete(id);
+  const supChange = final.size !== brut.supprimes.length || brut.supprimes.some((id) => !final.has(id));
   brut.supprimes = [...final];
   brut.majLe = new Date().toISOString().slice(0, 19);
+  etat.majLe = brut.majLe;
   await ecrireCopie(brut);
-  construire(brut);
+  // rien de nouveau (cas de la synchronisation de chaque minute) : pas de reconstruction des 100 000 photos
+  if (n || complet || supChange || dossierChange) construire(brut);
+  bilan = { nouvelles };
   return n;
 }

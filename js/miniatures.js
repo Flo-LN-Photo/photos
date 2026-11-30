@@ -57,8 +57,10 @@ function pomper() {
 
 // url : adresse ; "" : pas de miniature pour ce fichier (gardé en mémoire) ; null : échec (réseau, surcharge) — rien
 // n'est gardé, la vignette sera redemandée la prochaine fois qu'elle s'affiche.
+// "" n'est plus gardé (2026-11-30) : une photo qui vient d'arriver n'a pas encore d'aperçu chez OneDrive ; il faut le
+// redemander un peu plus tard (la grille réessaie, voir vignetteDe dans app.js).
 function fournir(cle, url) {
-  if (url !== null) urls.set(cle, url);
+  if (url) urls.set(cle, url);
   const cb = attente.get(cle);
   attente.delete(cle);
   cb?.forEach((f) => f(url));
@@ -74,6 +76,19 @@ export async function adresse(id, taille = "c1600x1600") {
   if (url) grandes.set(cle, url);   // pas de mémoire des échecs ni des miniatures pas encore prêtes : redemandées
   return url;
 }
+
+// Adresse en échec : oubliée, la prochaine demande en obtient une nouvelle (2026-11-30).
+export function oublier(id, taille) {
+  urls.delete(cleDe(id, taille));
+  if (taille) grandes.delete(id + "|" + taille);
+}
+// Images de la grille déjà chargées sans erreur (préchargement ou affichage) : affichables d'emblée.
+const chargees = new Set();
+export const chargee = (u) => chargees.has(u);
+export const noterChargee = (u) => { if (chargees.size > 20000) chargees.clear(); chargees.add(u); };
+
+// Adresse de la grande image déjà connue (préchargée), sans rien demander.
+export const adresseConnue = (id, taille = "c1600x1600") => grandes.get(id + "|" + taille) || null;
 
 // Les adresses OneDrive expirent : on les oublie au bout d'une heure.
 setInterval(() => { urls.clear(); grandes.clear(); }, 60 * 60 * 1000);
@@ -120,13 +135,19 @@ export function suivantes(n) {
   return cles;
 }
 
-function chargerImage(u) {
+function chargerImage([id, u]) {
   return new Promise((ok) => {
     const img = new Image();
     img.referrerPolicy = "no-referrer";
-    const fin = () => { clearTimeout(t); img.onload = img.onerror = null; ok(); };
+    const fin = (bon) => {
+      clearTimeout(t); img.onload = img.onerror = null;
+      if (bon === true) noterChargee(u);
+      else if (bon === false) { oublier(id); fondVus.delete(id); }   // image en échec : nouvelle adresse plus tard
+      ok();
+    };
     const t = setTimeout(fin, 20000);
-    img.onload = img.onerror = fin;
+    img.onload = () => fin(true);
+    img.onerror = () => fin(false);
     img.src = u;
   });
 }
@@ -157,8 +178,8 @@ async function ouvrier() {
         const t = cles[k].split("|")[0], id = cles[k].slice(t.length + 1);
         const u = r ? r.value?.[0]?.[t]?.url || "" : null;
         if (u === null) { fondVus.delete(id); return; }   // échec : retentée plus tard
-        if (!urls.has(cles[k])) urls.set(cles[k], u);
-        if (u) adresses.push(urls.get(cles[k]));
+        if (u && !urls.has(cles[k])) urls.set(cles[k], u);
+        if (u) adresses.push([id, urls.get(cles[k])]);
       });
       for (let i = 0; i < adresses.length; i += IMAGES_A_LA_FOIS) await Promise.all(adresses.slice(i, i + IMAGES_A_LA_FOIS).map(chargerImage));
       fondFaits += adresses.length;

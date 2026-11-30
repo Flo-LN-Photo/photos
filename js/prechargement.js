@@ -50,4 +50,6 @@ function pomper() {
 
 // Nombre de photos à précharger devant : 5 (2 en données mobiles, pour ne pas épuiser le forfait).
 export const nombreDevant = () => (navigator.connection?.type === "cellular" || navigator.connection?.saveData ? 2 : 5);
-export const etatPrechargement = () => ({ voulus: voulus.length, enCours: actifs, gardees: images.size });
+// Grande image de cette photo déjà téléchargée et décodable : la visionneuse peut l'afficher d'emblée.
+export const prete = (id) => { const x = images.get(id); return !!(x && x.fini && x.img.complete && x.img.naturalWidth); };
+export const etatPrechargement =() => ({ voulus: voulus.length, enCours: actifs, gardees: images.size });
