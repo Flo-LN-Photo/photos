@@ -105,7 +105,13 @@ setInterval(() => { urls.clear(); grandes.clear(); }, 60 * 60 * 1000);
 const FENETRE = 150, MAX_FOND = 4000, IMAGES_A_LA_FOIS = 4;
 let fondIds = [], fondDebut = 0, fondPos = 0, fondPause = null, fondFaits = 0;
 const fondVus = new Set();   // vignettes déjà préchargées pendant cette séance (jamais deux fois)
-const mobile = () => navigator.connection?.type === "cellular" || !!navigator.connection?.saveData;
+// batterie faible et pas en charge : préchargement réduit comme en données mobiles (2026-11-30)
+let batterieFaible = false;
+navigator.getBattery?.().then((b) => {
+  const maj = () => { batterieFaible = !b.charging && b.level < 0.2; };
+  maj(); b.addEventListener("levelchange", maj); b.addEventListener("chargingchange", maj);
+}).catch(() => {});
+const mobile = () => navigator.connection?.type === "cellular" || !!navigator.connection?.saveData || batterieFaible;
 
 // photos : toute la grille, de haut en bas (objets avec .id) ; debut : indice de la première vignette visible.
 // Appelée à chaque défilement : le préchargement reprend 0,3 s après le dernier mouvement.

@@ -57,11 +57,11 @@ export function ouvrir(p, v) {
   const connus = nomsConnus();
   const actuel = v.nom && !etat.speciaux.has(v.nom) ? v.nom : null;
   const propose = !v.nom && v.auto && !etat.speciaux.has(v.auto) ? v.auto : null;
-  // suggestions : le nom proposé et les meilleurs candidats de la reconnaissance, puis les personnes les plus fréquentes
+  // suggestions : le nom proposé et les 3 meilleurs candidats de la reconnaissance, puis TOUTES les 10 personnes les
+  // plus fréquentes (avant le 2026-11-30 la liste s'arrêtait à 6 noms : les 8e et 9e personnes n'y étaient jamais)
   const sugg = [];
-  for (const n of [propose, ...(v.top || []).map(([n]) => n), ...nomsFrequents()]) {
+  for (const n of [propose, ...(v.top || []).slice(0, 3).map(([n]) => n), ...nomsFrequents()]) {
     if (n && n !== actuel && !etat.speciaux.has(n) && !sugg.includes(n)) sugg.push(n);
-    if (sugg.length >= 6) break;
   }
   const champ = el("input", { type: "text", list: "nommer-connus", placeholder: "Autre nom…", "aria-label": "Autre nom", enterkeyhint: "done" });
   const autre = async () => {

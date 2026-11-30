@@ -331,10 +331,17 @@ async function completerAjouts() {
 }
 ecranConfirmer.installer({
   apres: () => { J.appliquer(); donneesChangees(); majConfirmer(); },
-  ouvrirPhoto: (id) => versPhotos(() => {
-    const i = liste.findIndex((p) => p.id === id);
-    if (i >= 0) ouvrir(i); else message("Cette photo est masquée par les filtres actuels.");
-  }),
+  // photo entière ouverte depuis « À confirmer » : la visionneuse s'ouvre par-dessus l'onglet, qui reste celui des
+  // confirmations à la fermeture (retour du 2026-11-30 : on revenait à l'accueil) ; ‹ › passent aux autres
+  // photos à confirmer
+  ouvrirPhoto: (id) => {
+    const ids = [...new Set(J.aConfirmer().map((it) => it.id))];
+    const photos = ids.map((i) => etat.parId.get(i)).filter(Boolean);
+    const k = photos.findIndex((p) => p.id === id);
+    if (k < 0) { message("Cette photo n'est plus dans OneDrive."); return; }
+    vliste = photos; visSource = "confirmer";
+    ouvrir(k, 0, true);
+  },
   // après chaque choix : « Annuler » (la décision annulée est elle-même enregistrée, plus récente)
   annoncer: (texte, annuler) => message(texte, "Annuler", annuler, 15000),
   confirmer,
@@ -358,7 +365,7 @@ const ongletEst = (o) => { try { return ongletCourant === o; } catch { return fa
 papiers.installer({ message, messageErreur, estOuvert: () => ongletEst("papiers") });
 musique.installer({ message, messageErreur, estOuvert: () => ongletEst("musique"), ouvrirOnglet: (o) => ouvrirOnglet(o) });
 video.installer({ message, messageErreur, confirmer, synchroniser: () => synchroniserDiscret(), sessionPrete: sessionAvantAction });
-nommer.installer({ message, confirmer, nomsFrequents: () => (comptes ||= comptesPersonnes(criteres.auto)).slice(0, 8).map(([n]) => n),
+nommer.installer({ message, confirmer, nomsFrequents: () => (comptes ||= comptesPersonnes(criteres.auto)).slice(0, 10).map(([n]) => n),
   apres: (info = {}) => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond();
     // soirée proposée seulement après un vrai nom (pas « Inconnu », « Pas un visage », un cadre retiré ni une annulation)
     if (courantId && !$("#visionneuse").hidden && info.nom && !info.nom.startsWith("__") && !info.annulation) photoModifiee = courantId; if (courantId) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); } if (fiche.ouverte()) { comptes = null; fiche.rafraichir(); } completerAjouts().catch((e) => console.warn("apprentissage", e)); } });
@@ -380,16 +387,22 @@ let dernierRetour = Date.now(), derniereSynchro = 0;
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible" || $("#appli").hidden) return;
   if (Date.now() - derniereSynchro > SYNCHRO_RETOUR) synchroniserDiscret();
+  autresAppareils();
+});
+// Noms donnés sur les autres appareils, albums, idées : toutes les 5 minutes (au retour, ou pendant qu'on reste
+// dans l'application : depuis le 2026-11-30, un nom donné sur un autre téléphone arrive sans fermer l'appli).
+function autresAppareils() {
   if (Date.now() - dernierRetour < 5 * 60000) return;
   dernierRetour = Date.now();
   idees.reprendre();
   albums.rafraichir();
   J.charger({ autresSeulement: true }).then(() => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond(); }).catch(() => {});
-});
+}
 setInterval(() => {
   if (document.visibilityState !== "visible" || $("#appli").hidden || !navigator.onLine) return;
   const pas = navigator.connection?.type === "cellular" || navigator.connection?.saveData ? SYNCHRO_MOBILE : SYNCHRO_WIFI;
   if (Date.now() - derniereSynchro >= pas - 1000) synchroniserDiscret();
+  autresAppareils();
 }, 15000);
 
 // Une seule synchronisation à la fois ; une demande pendant qu'une autre tourne la relance juste après.
@@ -1752,14 +1765,32 @@ function puceNom(n) {
   b.addEventListener("blur", () => { if (nomSurligne === n) surligner(null); });
   b.addEventListener("click", () => {
     if (pointeur !== "mouse" && nomSurligne !== n) {   // toucher : d'abord l'encadré
-      if (!surligner(n)) message(`Le visage de ${n} n'est pas repéré sur cette photo.`, null, null, 2500);
-      else message("Touchez encore le nom pour voir toutes ses photos.", null, null, 2500);
+      // retour du 2026-11-30 : « un nom rattaché, mais pas de cadre : impossible de modifier ce tag ». Le
+      // cadre peut être minuscule, au bord ou hors de l'image : « Corriger » ouvre la même fenêtre que le cadre.
+      const v = visageDuNom(n);
+      surligner(n);
+      message(v ? "Touchez le cadre ou « Corriger » pour changer ce nom ; touchez encore le nom pour voir toutes ses photos."
+        : `Le visage de ${n} n'est pas repéré sur cette photo.`, v ? "Corriger" : null, v ? () => corrigerNom(n) : null, 6000);
       return;
     }
     surligner(null);
     retour(); criteres.noms = [n]; rafraichir();
   });
+  // à la souris : clic droit sur le nom = corriger (le clic normal montre toutes ses photos)
+  b.addEventListener("contextmenu", (e) => { if (visageDuNom(n)) { e.preventDefault(); corrigerNom(n); } });
+  b.title = "Survoler : voir son visage · clic : toutes ses photos · clic droit : corriger";
   return b;
+}
+// Visage de la photo affichée qui porte ce nom (donné à la main, sinon proposé).
+function visageDuNom(n) {
+  const p = courantId && etat.parId.get(courantId);
+  if (!p) return null;
+  const vis = typeof p.c === "string" || p.c >= 0 ? etat.visages.get(p.c) || [] : [];
+  return vis.find((v) => v.nom === n) || vis.find((v) => !v.nom && v.auto === n) || null;
+}
+function corrigerNom(n) {
+  const p = courantId && etat.parId.get(courantId), v = visageDuNom(n);
+  if (p && v) { surligner(null); nommer.ouvrir(p, v); }
 }
 async function ouvrirOneDrive(id) {
   try {
@@ -1797,6 +1828,14 @@ $("#vis-img").addEventListener("error", async () => {
 window.addEventListener("resize", placerCadres);
 function fermer() {
   if (photoModifiee) proposerSoiree();
+  // comme Google Photos (2026-11-30) : après avoir fait défiler des photos, la grille revient là où est la dernière vue
+  if (visSource === "grille" && courantId) {
+    const i = liste.findIndex((p) => p.id === courantId);
+    const L = i >= 0 && lignes.find((l) => !l.titre && l.debut <= i && i < l.fin);
+    if (L && (L.y < conteneur.scrollTop || L.y + L.h > conteneur.scrollTop + conteneur.clientHeight)) {
+      conteneur.scrollTop = Math.max(0, L.y - conteneur.clientHeight / 3); dessiner();
+    }
+  }
   $("#visionneuse").hidden = true; courant = -1; courantId = null;
   video.arreter(); video.fermerCoupe(); nommer.fermer();
   zoom.remettre(); zoomPhoto = null;
@@ -1943,17 +1982,39 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "ArrowRight") $("#vis-suiv").click();
 });
 // balayage sur téléphone
-let x0 = null;
+let x0 = null, y0 = null, sensGeste = null;
 // Sur une vidéo, le balayage marche partout sauf sur la bande des commandes en bas (barre de lecture), audit I5 ;
 // pas de balayage à deux doigts ni sur une photo agrandie (zoom).
+// Comme Google Photos (2026-11-30) : la photo suit le doigt pendant le balayage ; tirée vers le bas, elle se ferme.
+const bougeants = () => [$("#vis-img"), $("#vis-video"), $("#vis-visages")];
+function deplacer(dx, dy) {
+  for (const e of bougeants()) { e.style.transition = ""; e.style.translate = dx || dy ? `${dx}px ${dy}px` : ""; }
+  $("#visionneuse").style.backgroundColor = dy > 0 ? `rgba(0,0,0,${Math.max(0.35, 1 - dy / 400)})` : "";
+}
+function relacher() {
+  for (const e of bougeants()) { e.style.transition = "translate .15s ease-out"; e.style.translate = ""; }
+  $("#visionneuse").style.backgroundColor = "";
+}
 $("#vis-cadre").addEventListener("touchstart", (e) => {
   const v = e.target.closest("video");
   const surCommandes = v && e.touches[0].clientY > v.getBoundingClientRect().bottom - 70;
-  x0 = surCommandes || e.touches.length > 1 || zoom.actif() || $("#vis-visages").classList.contains("dessin") ? null : e.touches[0].clientX;
+  const non = surCommandes || e.touches.length > 1 || zoom.actif() || $("#vis-visages").classList.contains("dessin");
+  x0 = non ? null : e.touches[0].clientX; y0 = non ? null : e.touches[0].clientY; sensGeste = null;
+}, { passive: true });
+$("#vis-cadre").addEventListener("touchmove", (e) => {
+  if (x0 == null || e.touches.length > 1 || zoom.actif()) { if (sensGeste) relacher(); x0 = null; return; }
+  const dx = e.touches[0].clientX - x0, dy = e.touches[0].clientY - y0;
+  if (!sensGeste && Math.hypot(dx, dy) > 12) sensGeste = Math.abs(dx) > Math.abs(dy) ? "h" : dy > 0 ? "b" : "aucun";
+  if (sensGeste === "h") deplacer(dx, 0);
+  else if (sensGeste === "b") deplacer(0, dy);
 }, { passive: true });
 $("#vis-cadre").addEventListener("touchend", (e) => {
-  if (x0 == null || zoom.actif() || e.touches.length) { x0 = null; return; }
-  const dx = e.changedTouches[0].clientX - x0; x0 = null;
-  if (Math.abs(dx) > 60) (dx > 0 ? $("#vis-prec") : $("#vis-suiv")).click();
+  if (x0 == null || zoom.actif() || e.touches.length) { x0 = null; if (sensGeste) relacher(); sensGeste = null; return; }
+  const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0; x0 = null;
+  const sens = sensGeste; sensGeste = null;
+  if (sens === "b" && dy > 110) { deplacer(0, 0); retour(); return; }
+  if ((sens === "h" || !sens) && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) { deplacer(0, 0); (dx > 0 ? $("#vis-prec") : $("#vis-suiv")).click(); return; }
+  relacher();
 });
+$("#vis-cadre").addEventListener("touchcancel", () => { x0 = null; sensGeste = null; relacher(); }, { passive: true });
 demarrer();
