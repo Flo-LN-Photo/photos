@@ -209,10 +209,15 @@ export function appliquer() {
   P.appliquer();   // noms proposés recalculés (propositions.js)
   N.appliquer();   // renommages et réunions de noms (noms.js), toujours en dernier
 }
+// Photo dont les visages viennent des journaux : toute photo récente, et depuis le 2026-12-01 les photos du catalogue
+// SANS aucun visage dans la base (2e détection faite sur le PC, scripts\detecter_plus.py, journal « pc-scrfd »).
+// Une photo du catalogue qui a des visages dans la base les garde : son entrée de journal est ignorée.
+const visagesDuCatalogue = (p) => typeof p.c === "number" && p.c >= 0 && (etat.visages.get(p.c) || []).some((v) => !v.nouveau);
+const parJournal = (p) => !p.cat || !visagesDuCatalogue(p);
 function appliquerJournaux() {
   for (const [id, a] of Object.entries(fusion.photos)) {
     const p = etat.parId.get(id);
-    if (!p || p.cat) continue;
+    if (!p || !parJournal(p)) continue;
     const c = "n:" + id;
     p.c = c;
     etat.visages.set(c, a.visages.map((v, k) => {
@@ -279,7 +284,7 @@ export function exemples() {
     const m = /^(.+)#(\d+)$/.exec(cle);
     if (!m || cle.startsWith("cat:")) continue;
     const a = fusion.photos[m[1]], p = etat.parId.get(m[1]);
-    if (!a || !p || p.cat) continue;
+    if (!a || !p || !parJournal(p)) continue;
     recents.push({ photo: m[1], k: +m[2], nom: d.nom, n: a.visages.length, e: a.visages[+m[2]]?.e });
   }
   return { recents, ajouts };
@@ -325,7 +330,7 @@ export function aConfirmer() {
   const out = [];
   for (const [id, a] of Object.entries(fusion.photos)) {
     const p = etat.parId.get(id);
-    if (!p || p.cat || p.q) continue;
+    if (!p || !parJournal(p) || p.q) continue;
     const actuels = etat.visages.get(p.c) || [];
     a.visages.forEach((v, k) => {
       if (decisionDe(id + "#" + k)) return;
