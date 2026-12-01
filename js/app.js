@@ -138,10 +138,14 @@ async function demarrer() {
   } catch (e) { probleme(e); return; }
   montrer("#appli");
   rafraichir();
+  mesureAffichage = performance.now();
   mesurerGrille();
   nomsPrets.then((ok) => { if (ok && N.appliquer()) { comptes = null; donneesChangees(); rafraichirFond(); } });
+  // après le premier écran (2026-12-01) : préchargement des vignettes, noms proposés recalculés (gros fichier),
+  // journaux de reconnaissance et analyse ; avant, tout partait en même temps que l'affichage de la grille
+  premierEcran.then(() => mini.autoriserFond());
   // noms proposés recalculés (propositions.js), partagés entre appareils
-  P.charger().then(() => { if (P.nombre()) { J.appliquer(); donneesChangees(); rafraichirFond(); } }).catch((e) => console.warn("propositions", e));
+  premierEcran.then(() => P.charger()).then(() => { if (P.nombre()) { J.appliquer(); donneesChangees(); rafraichirFond(); } }).catch((e) => console.warn("propositions", e));
   // journal d'activité : ouverture, et nouvelle version du code si elle a changé depuis la dernière ouverture
   let versionVue = null;
   try { versionVue = localStorage.getItem("pf.versionVue"); localStorage.setItem("pf.versionVue", VERSION_APPLI); } catch { /* rien */ }
@@ -156,7 +160,7 @@ async function demarrer() {
   idees.reprendre();   // idée notée hors ligne lors d'une session précédente
   // reconnaissance des nouvelles photos : journaux des appareils, puis analyse de ce qui reste (jamais avant : des
   // photos déjà analysées par un autre appareil seraient refaites)
-  J.charger().then(async () => {
+  premierEcran.then(() => J.charger()).then(async () => {
     journauxLus = true;
     J.appliquer(); donneesChangees(); rafraichirFond(); majConfirmer();
     echecsParPhoto = (await cache.lire("echecsAnalyse")) || {};
@@ -252,6 +256,9 @@ const VERROU_ANALYSE = "pf-analyse-visages";
 let attenteVerrou = false;
 async function analyseFond() {
   if (analyseEnCours || attenteVerrou || !journauxLus || arretAnalyse) return;
+  // jamais avant que le premier écran de la grille soit affiché (2026-12-01 : en Wi-Fi et en charge, l'analyse lancée
+  // au démarrage ralentissait tout le téléphone)
+  if (!premierEcranFait) { premierEcran.then(() => setTimeout(analyseFond, 5000)); return; }
   if (!navigator.locks?.request) return analyseFondSeul();
   attenteVerrou = true;
   try {
@@ -471,9 +478,16 @@ function donneesChangees() { invalider(); comptes = null; faceRef.clear(); }
 // la sélection ou un écran d'envoi sont ouverts, pour que la photo affichée ou choisie ne change jamais sous le doigt.
 let rafraichirEnAttente = false;
 const occupe = () => !$("#visionneuse").hidden || modeSelection || envoi.ouvert() || envoi.lotOuvert();
+// Regroupé (2026-12-01) : au démarrage, noms, propositions, journaux, lieux et vérification arrivaient l'un après
+// l'autre et faisaient chacun tout recalculer (100 000 photos) ; mesuré au téléphone : premier écran en 25 à 45 s.
+// Les demandes rapprochées n'en font plus qu'une (0,4 s après la dernière).
+let minuterieFond = null;
 function rafraichirFond() {
-  if (occupe()) { rafraichirEnAttente = true; return; }
-  rafraichir(true);
+  clearTimeout(minuterieFond);
+  minuterieFond = setTimeout(() => {
+    if (occupe()) { rafraichirEnAttente = true; return; }
+    rafraichir(true);
+  }, 400);
 }
 function reprendre() {
   if (rafraichirEnAttente && !occupe()) { rafraichirEnAttente = false; rafraichir(true); }
@@ -1843,16 +1857,20 @@ async function ouvrirOneDrive(id) {
 // l'ouverture d'une photo et l'affichage de sa grande image, et temps du premier écran de la grille au démarrage.
 // Notées dans le journal d'activité (« mesure ») quand l'application passe en arrière-plan.
 const mesuresVis = [];
-let mesureGrille = null;
+let mesureGrille = null, mesureAffichage = null, premierEcranFait = false, finPremierEcran = () => {};
+// premier écran de la grille affiché (ou 20 s au plus) : l'analyse des visages et le préchargement attendent ce moment
+const premierEcran = new Promise((ok) => { finPremierEcran = () => { if (!premierEcranFait) { premierEcranFait = true; ok(); } }; });
+setTimeout(() => finPremierEcran(), 20000);
 function mesurerVis(ms) { if (mesuresVis.length < 500) mesuresVis.push(Math.round(ms)); }
 function noterMesures() {
   if (!mesuresVis.length && mesureGrille === null) return;
   const t = [...mesuresVis].sort((a, b) => a - b), med = t[Math.floor(t.length / 2)];
   const reseau = navigator.connection?.type || navigator.connection?.effectiveType || "?";
-  noter("mesure", [mesureGrille !== null ? `premier écran de la grille en ${(mesureGrille / 1000).toFixed(1)} s` : null,
+  noter("mesure", [mesureAffichage !== null ? `grille affichée en ${(mesureAffichage / 1000).toFixed(1)} s` : null,
+    mesureGrille !== null ? `premier écran de la grille en ${(mesureGrille / 1000).toFixed(1)} s` : null,
     t.length ? `visionneuse : ${t.length} photo${t.length > 1 ? "s" : ""}, ${t.filter((x) => x < 100).length} déjà prête${t.length > 1 ? "s" : ""}, médiane ${(med / 1000).toFixed(1)} s, `
       + `plus lente ${(t[t.length - 1] / 1000).toFixed(1)} s, plus de 2 s : ${t.filter((x) => x > 2000).length}` : null, `réseau ${reseau}`].filter(Boolean).join(" ; "));
-  mesuresVis.length = 0; mesureGrille = null;
+  mesuresVis.length = 0; mesureGrille = null; mesureAffichage = null;
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") noterMesures(); });
 // premier écran de la grille : toutes les vignettes visibles affichées (depuis le début du chargement de la page)
@@ -1860,7 +1878,7 @@ function mesurerGrille() {
   const t0 = Date.now();
   const regarder = () => {
     const v = [...document.querySelectorAll("#grille .vignette")];
-    if (v.length && v.every((x) => x.style.backgroundImage || x.classList.contains("sans"))) { mesureGrille = performance.now(); return; }
+    if (v.length && v.every((x) => x.style.backgroundImage || x.classList.contains("sans"))) { mesureGrille = performance.now(); finPremierEcran(); return; }
     if (Date.now() - t0 < 60000) setTimeout(regarder, 200);
   };
   regarder();

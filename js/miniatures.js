@@ -204,8 +204,12 @@ function chargerImage([id, u]) {
 // OneDrive, 0,4 s pour les 20 images) : 3 en Wi-Fi, 1 en données mobiles.
 const dormir = (ms) => new Promise((ok) => setTimeout(ok, ms));
 let fondActifs = 0;
+// Pas de préchargement avant que le premier écran soit affiché (2026-12-01) : app.js donne le feu vert.
+let feuVert = false;
+export function autoriserFond() { feuVert = true; if (fondIds.length) etapeFond(); }
 function etapeFond() {
   clearTimeout(fondPause);
+  if (!feuVert) return;
   const voulu = mobile() ? 1 : 3;
   while (fondActifs < voulu) { fondActifs++; ouvrier().finally(() => { fondActifs--; }); }
 }
