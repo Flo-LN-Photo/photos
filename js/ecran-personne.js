@@ -63,13 +63,13 @@ const observateur = new IntersectionObserver((entrees) => {
 
 let etatFiche = null;   // { nom, liste, montres, intrus: Set(index) }
 export function ouvrir(nom) {
-  etatGroupes = null;
+  etatGroupes = null; etatVerif = null;
   etatFiche ={ nom, liste: visagesDe(nom), montres: PAGE, intrus: new Set() };
   afficher();
   $("#vue-personnes").scrollTop = 0;
 }
-export const ouverte = () => !!etatFiche || !!etatGroupes;
-export function fermer() { etatFiche = null; etatGroupes = null; }
+export const ouverte = () => !!etatFiche || !!etatGroupes || !!etatVerif;
+export function fermer() { etatFiche = null; etatGroupes = null; etatVerif = null; }
 
 function afficher() {
   const f = etatFiche, zone = $("#vue-personnes");
@@ -134,6 +134,7 @@ async function basculerRecherche(nom) {
 export function rafraichir() {
   if (etatFiche) { const { montres } = etatFiche; ouvrir(etatFiche.nom); etatFiche.montres = montres; afficher(); }
   else if (etatGroupes) afficherGroupes();
+  else if (etatVerif) afficherVerif();
 }
 
 async function enregistrer(texte, annulation) {
@@ -214,7 +215,7 @@ function indexVisages() {
   return idx;
 }
 export async function ouvrirGroupes() {
-  etatFiche = null;
+  etatFiche = null; etatVerif = null;
   etatGroupes = { donnees: null, index: null, intrus: new Set() };
   $("#vue-personnes").replaceChildren(el("p", { class: "petit marge" }, "Lecture des groupes…"));
   try { groupesLus ||= (await lireJsonAppli("groupes/groupes.json.gz", { gz: true })).donnees; }
@@ -308,3 +309,65 @@ async function nommerGroupe(x, saisi) {
   afficherGroupes();
   await enregistrer(`${choisis.length} visage(s) nommé(s) ${libelle}.`, () => { for (const c of cles) J.retablir(c, anciennes.get(c)); });
 }
+
+// ------------------------------------------------------------------ visages à vérifier (2026-12-01)
+// Visages nommés qui ressemblent nettement plus à quelqu'un d'autre, calculés sur le PC (scripts\verifier.py) et déposés
+// dans verifier/verifier.json.gz = { cree, visages: [{ cle, nom, propose, score_nom, score_propose, date, impossible? }] }.
+// Une erreur de nom fausse la reconnaissance de tous les visages qui lui ressemblent (exemple trouvé : des photos de
+// Tom bébé nommées Léo). Pour chacun : « C'est <proposé> », « C'est bien <nom> » ou un autre nom. Une décision prise
+// ici le retire de la liste (et des calculs suivants du PC).
+let etatVerif = null;   // { donnees, faits: Set(clé) }
+let verifLu = null;
+export async function ouvrirVerif() {
+  etatFiche = null; etatGroupes = null;
+  etatVerif = { donnees: null, faits: new Set() };
+  $("#vue-personnes").replaceChildren(el("p", { class: "petit marge" }, "Lecture de la liste…"));
+  try { verifLu ||= (await lireJsonAppli("verifier/verifier.json.gz", { gz: true })).donnees; }
+  catch (e) {
+    $("#vue-personnes").replaceChildren(el("p", { class: "petit marge" }, e.status === 404
+      ? "Pas encore de liste : elle est calculée sur le PC (demander à l'assistant)."
+      : "Liste illisible pour l'instant (connexion ?)."), el("button", { class: "marge", onclick: () => { fermer(); retourListe(); } }, "‹ Retour"));
+    return;
+  }
+  etatVerif.donnees = verifLu;
+  afficherVerif();
+}
+// encore à vérifier : le visage porte toujours le nom de la liste et n'a pas reçu de décision ici entre-temps
+function aVerifier() {
+  const idx = indexVisages();
+  return etatVerif.donnees.visages.map((x) => ({ x, y: idx.get(x.cle) }))
+    .filter(({ x, y }) => y && y.v.nom === x.nom && !etatVerif.faits.has(x.cle));
+}
+const prenom = (n) => String(n || "").split(" ")[0];
+function afficherVerif() {
+  const zone = $("#vue-personnes"), liste = aVerifier();
+  const date = (etatVerif.donnees.cree || "").slice(0, 10).split("-").reverse().join("/");
+  zone.replaceChildren(
+    el("div", { class: "fiche-tete marge" }, el("button", { class: "icone", "aria-label": "Retour aux personnes", onclick: () => { fermer(); retourListe(); } }, "‹"),
+      el("h2", {}, "Noms à vérifier")),
+    el("p", { class: "petit marge" }, liste.length
+      ? `${liste.length} visage${liste.length > 1 ? "s" : ""} nommé${liste.length > 1 ? "s" : ""} qui ressemble${liste.length > 1 ? "nt" : ""} nettement plus à quelqu'un d'autre (calculé le ${date}). Une erreur de nom trompe la reconnaissance : corriger aide toutes les photos.`
+      : `Rien à vérifier (liste du ${date}).`),
+    el("div", { class: "cartes-confirmer" }, ...liste.slice(0, 200).map(({ x, y }) => {
+      const cv = vignette(y);
+      observateur.observe(cv);
+      const quand = x.date ? x.date.split("-").reverse().join("/") : "date inconnue";
+      return el("div", { class: "carte-confirmer" },
+        el("button", { class: "carte-photo", title: "Corriger avec un autre nom", onclick: () => nommer.ouvrir(y.p, y.v) }, cv),
+        el("div", { class: "carte-choix" },
+          el("p", { class: "petit" }, `Nommé ${x.nom}, photo du ${quand}`, x.impossible ? el("b", {}, ` — prise avant sa naissance`) : null),
+          el("button", { class: "principal", onclick: () => decider(x, y, x.propose) }, `C'est ${prenom(x.propose)}`),
+          el("button", { onclick: () => decider(x, y, x.nom) }, `C'est bien ${prenom(x.nom)}`),
+          el("button", { onclick: () => nommer.ouvrir(y.p, y.v) }, "Autre…")));
+    })));
+}
+async function decider(x, y, nom) {
+  const cle = x.cle, ancienne = J.decisionBrute(cle);
+  J.decider(cle, nom);
+  etatVerif.faits.add(cle);
+  noter("visage", nom === x.nom ? `À vérifier : ${x.nom} confirmé` : `À vérifier : ${x.nom} → ${nom}`, { photos: [y.p.id] });
+  apres();
+  afficherVerif();
+  await enregistrer(nom === x.nom ? `Confirmé : ${nom}.` : `Corrigé : ${nom}.`, () => { J.retablir(cle, ancienne); etatVerif?.faits.delete(cle); });
+}
+export const nombreAVerifier = () => (verifLu && etatVerif ? aVerifier().length : null);
