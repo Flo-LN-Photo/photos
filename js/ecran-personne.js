@@ -225,6 +225,7 @@ export async function ouvrirGroupes() {
       : "Groupes illisibles pour l'instant (connexion ?)."), el("button", { class: "marge", onclick: () => { fermer(); retourListe(); } }, "‹ Retour"));
     return;
   }
+  if (!etatGroupes) return;   // écran quitté pendant la lecture
   etatGroupes.donnees = groupesLus;
   afficherGroupes();
 }
@@ -235,6 +236,7 @@ function groupesActuels() {
     .filter((x) => x.visages.length >= 2);
 }
 function afficherGroupes() {
+  if (!etatGroupes?.donnees) return;   // pas encore lus : « Lecture des groupes… » reste affiché
   const G = etatGroupes, zone = $("#vue-personnes");
   const liste = groupesActuels();
   if (G.index !== null) {
@@ -329,6 +331,7 @@ export async function ouvrirVerif() {
       : "Liste illisible pour l'instant (connexion ?)."), el("button", { class: "marge", onclick: () => { fermer(); retourListe(); } }, "‹ Retour"));
     return;
   }
+  if (!etatVerif) return;   // écran quitté pendant la lecture
   etatVerif.donnees = verifLu;
   afficherVerif();
 }
@@ -340,6 +343,8 @@ function aVerifier() {
 }
 const prenom = (n) => String(n || "").split(" ")[0];
 function afficherVerif() {
+  // liste pas encore lue (rafraîchissement venu du fond pendant la lecture) : « Lecture de la liste… » reste affiché
+  if (!etatVerif?.donnees) return;
   const zone = $("#vue-personnes"), liste = aVerifier();
   const date = (etatVerif.donnees.cree || "").slice(0, 10).split("-").reverse().join("/");
   zone.replaceChildren(
