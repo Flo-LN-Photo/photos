@@ -4,6 +4,10 @@ import { jeton, oublierAcces } from "./auth.js";
 const GRAPH = "https://graph.microsoft.com/v1.0";
 const attendre = (ms) => new Promise((r) => setTimeout(r, ms));
 const SURCHARGE = new Set([429, 503, 504]);   // à réessayer plus tard (Retry-After)
+// Compteurs pour les mesures du journal d'activité (2026-12-02 : attentes de 10 à 25 s sur le PC, cause à confirmer) :
+// refus « trop de demandes » de OneDrive et attente imposée la plus longue, coupures (pas de réponse), requêtes simultanées.
+export const statsReseau = { surcharges: 0, attenteMax: 0, coupures: 0, simultanees: 0, simultaneesMax: 0 };
+const noterSurcharge = (s) => { statsReseau.surcharges++; statsReseau.attenteMax = Math.max(statsReseau.attenteMax, s); };
 
 // options : method, body, headers, delai (ms), brut (réponse fetch), rejouable (nouvel essai après une coupure réseau ;
 // par défaut oui sauf pour POST : une restauration faite puis rejouée serait comptée en échec).
@@ -21,15 +25,20 @@ export async function graph(chemin, options = {}) {
       entetes["Content-Type"] = "application/json";
     }
     let r;
+    statsReseau.simultanees++;
+    statsReseau.simultaneesMax = Math.max(statsReseau.simultaneesMax, statsReseau.simultanees);
     try {
       r = await fetch(url, { method: methode, headers: entetes, body: corps, signal: AbortSignal.timeout(options.delai || 60000) });
     } catch (e) {
+      statsReseau.coupures++;
       if (rejouable && essai < 4) { await attendre(2000 * (essai + 1)); continue; }
       throw e;
-    }
+    } finally { statsReseau.simultanees--; }
     if (r.status === 401 && essai === 0) { oublierAcces(); continue; }
     if (SURCHARGE.has(r.status) && essai < 5) {
-      await attendre(Math.min(60, +(r.headers.get("Retry-After") || 3)) * 1000);
+      const s = Math.min(60, +(r.headers.get("Retry-After") || 3));
+      noterSurcharge(s);
+      await attendre(s * 1000);
       continue;
     }
     if (!r.ok) {
@@ -77,7 +86,7 @@ export async function lotRequetes(requetes, progres) {
         } else sorties[j] = { status: rep.status, body: rep.body };
       }
       indices = aRefaire;
-      if (indices.length) await attendre(Math.min(30, delai) * 1000);
+      if (indices.length) { noterSurcharge(Math.min(30, delai)); await attendre(Math.min(30, delai) * 1000); }
     }
     progres?.(Math.min(i + 20, requetes.length), requetes.length);
   }

@@ -94,11 +94,29 @@ function fournir(cle, url) {
 // Grande image (visionneuse) ou miniature d'une taille donnée.
 const grandes = new Map();
 const grandesEnCours = new Map();   // demandes en cours : une même adresse n'est jamais demandée deux fois à la fois
-export async function adresse(id, taille = "c1600x1600") {
+// Demandes rapprochées regroupées (2026-12-02 : l'onglet « À confirmer », les Groupes ou les doublons demandaient
+// jusqu'à 200 adresses séparées en même temps ; OneDrive répondait « trop de demandes » et faisait attendre tout le reste,
+// photos de la visionneuse et synchronisation comprises, jusqu'à 25 s). Les demandes arrivées dans les mêmes 20 ms partent
+// ensemble, par lots de 20 envoyés l'un après l'autre (lot). La photo affichée dans la visionneuse passe devant (prioritaire).
+let groupe = null;
+function demanderGroupe(id, taille) {
+  if (!groupe) {
+    groupe = { demandes: [], attente: new Promise((ok) => setTimeout(ok, 20)) };
+    const g = groupe;
+    g.resultat = g.attente.then(() => {
+      groupe = null;
+      return lot(g.demandes.map(([i, t]) => `/me/drive/items/${i}/thumbnails?select=${t}`));
+    });
+  }
+  const k = groupe.demandes.push([id, taille]) - 1;
+  return groupe.resultat.then((reps) => reps[k]);
+}
+export async function adresse(id, taille = "c1600x1600", { prioritaire = false } = {}) {
   const cle = id + "|" + taille;
   if (grandes.has(cle)) return grandes.get(cle);
   if (grandesEnCours.has(cle)) return grandesEnCours.get(cle);
-  const p = lot([`/me/drive/items/${id}/thumbnails?select=${taille}`]).then(([r]) => {
+  const demande = prioritaire ? lot([`/me/drive/items/${id}/thumbnails?select=${taille}`]).then(([r]) => r) : demanderGroupe(id, taille);
+  const p = demande.then((r) => {
     const url = r?.value?.[0]?.[taille]?.url || "";
     if (url) grandes.set(cle, url);   // pas de mémoire des échecs ni des miniatures pas encore prêtes : redemandées
     return url;

@@ -6,7 +6,7 @@ import { mettreALaCorbeille, restaurer } from "./suppression.js";
 import { deriver, filtrer, criteresVides, categories, comptesPersonnes, nomsDe, invalider } from "./filtres.js";
 import * as mini from "./miniatures.js";
 import * as rot from "./rotation.js";
-import { graph } from "./graph.js";
+import { graph, statsReseau as graphStats } from "./graph.js";
 import * as cache from "./stockage.js";
 import { attribution, libelle, nomPays } from "./lieux.js";
 import * as envoi from "./ecran-envoi.js";
@@ -166,6 +166,10 @@ async function demarrer() {
   } catch (e) { probleme(e); return; }
   montrer("#appli");
   rafraichir();
+  // page rechargée : retour à l'onglet où l'on était (« À confirmer » une fois les journaux lus)
+  let ongletAvant = null;
+  try { ongletAvant = sessionStorage.getItem("pf.onglet"); } catch { /* rien */ }
+  if (ongletAvant && ongletAvant !== "photos" && ongletAvant !== "confirmer") ouvrirOnglet(ongletAvant);
   mesureAffichage = performance.now();
   mesurerGrille();
   nomsPrets.then((ok) => { if (ok && N.appliquer()) { comptes = null; donneesChangees(); rafraichirFond(); } });
@@ -178,7 +182,8 @@ async function demarrer() {
   let versionVue = null;
   try { versionVue = localStorage.getItem("pf.versionVue"); localStorage.setItem("pf.versionVue", VERSION_APPLI); } catch { /* rien */ }
   if (versionVue && versionVue !== VERSION_APPLI) noter("version", `Nouvelle version du code : ${VERSION_APPLI} (avant : ${versionVue})`);
-  noter("ouverture", `Application ouverte : ${nf.format(etat.photos.length)} fichiers, données ${etat.version}, analyse « ${reglageAnalyse()} »`);
+  // notée après 6 s : une page aussitôt rechargée par la mise à jour automatique n'est plus comptée deux fois
+  setTimeout(() => noter("ouverture", `Application ouverte : ${nf.format(etat.photos.length)} fichiers, données ${etat.version}, analyse « ${reglageAnalyse()} »`), 6000);
   // démarrage sur la copie locale (2026-11-30) : nouvelle base, classement et réglages vérifiés ensuite, puis la
   // synchronisation (elle attend toujours la fin de cette vérification, voir uneSynchro)
   verification.then((change) => { if (change) { donneesChangees(); rafraichirFond(); majInfosMenu(); } });
@@ -191,6 +196,7 @@ async function demarrer() {
   premierEcran.then(() => J.charger()).then(async () => {
     journauxLus = true;
     J.appliquer(); donneesChangees(); rafraichirFond(); majConfirmer();
+    if (ongletAvant === "confirmer" && ongletCourant === "photos" && $("#visionneuse").hidden) ouvrirOnglet("confirmer");
     echecsParPhoto = (await cache.lire("echecsAnalyse")) || {};
     analyseFond();
   }).catch((e) => console.warn("journaux de reconnaissance", e));
@@ -429,7 +435,9 @@ video.installer({ message, messageErreur, confirmer, synchroniser: () => synchro
 nommer.installer({ message, confirmer, nomsFrequents: () => (comptes ||= comptesPersonnes(criteres.auto)).slice(0, 10).map(([n]) => n),
   apres: (info = {}) => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond();
     // soirée proposée seulement après un vrai nom (pas « Inconnu », « Pas un visage », un cadre retiré ni une annulation)
-    if (courantId && !$("#visionneuse").hidden && info.nom && !info.nom.startsWith("__") && !info.annulation) photoModifiee = courantId; if (courantId) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); } if (fiche.ouverte()) { comptes = null; fiche.rafraichir(); } completerAjouts().catch((e) => console.warn("apprentissage", e)); } });
+    // seulement en parcourant les photos (grille) : depuis « À confirmer », Personnes ou Doublons, on enchaîne des
+    // validations, pas une soirée (retour du 2026-12-02 : la proposition revenait toutes les quelques photos)
+    if (courantId && !$("#visionneuse").hidden && visSource === "grille" && info.nom && !info.nom.startsWith("__") && !info.annulation) photoModifiee = courantId; if (courantId) { const i = vliste.findIndex((p) => p.id === courantId); if (i >= 0) ouvrir(i, 0, true); } if (fiche.ouverte()) { comptes = null; fiche.rafraichir(); } completerAjouts().catch((e) => console.warn("apprentissage", e)); } });
 $("#reglage-analyse").addEventListener("change", (e) => {
   try { localStorage.setItem("pf.analyse", e.target.value); } catch { /* rien */ }
   noter("reglage", `Analyse des nouvelles photos sur cet appareil : « ${e.target.value} »`);
@@ -1596,6 +1604,8 @@ function versPhotos(suite = () => {}) {
 }
 function basculerOnglet(o) {
   ongletCourant = o;
+  // onglet retenu pour cet onglet du navigateur : une page rechargée y revient (retour du 2026-12-02)
+  try { sessionStorage.setItem("pf.onglet", o); } catch { /* rien */ }
   document.querySelectorAll("#onglets button").forEach((b) => b.classList.toggle("actif", b.dataset.onglet === o));
   $("#grille-conteneur").hidden = o !== "photos";
   $("#vue-personnes").hidden = o !== "personnes";
@@ -1732,7 +1742,7 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   const grande = p.ty === "i" && prete(p.id) ? mini.adresseConnue(p.id, TAILLE_VISIONNEUSE) : null;
   // la grande image de la photo affichée est demandée AVANT celles des voisines (2026-11-30 : elle passait après)
   const tOuvrir = performance.now();
-  const adressePrincipale = p.ty === "i" && !grande ? mini.adresse(p.id, TAILLE_VISIONNEUSE).catch(() => "") : null;
+  const adressePrincipale = p.ty === "i" && !grande ? mini.adresse(p.id, TAILLE_VISIONNEUSE, { prioritaire: true }).catch(() => "") : null;
   formeAttente(img, null);
   if (grande) { img.src = grande; mesurerVis(0); }
   else {
@@ -1808,11 +1818,11 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   precharger(voisines.filter((x) => x && x.ty === "i" && x.id !== p.id).map((x) => x.id));
   if (p.ty === "v") { video.lire(p, img); if (video.lisible(p)) return; }   // lecteur intégré (la vignette reste en attendant) ; format illisible : grand aperçu
   if (grande) return;
-  let u = await (adressePrincipale || mini.adresse(p.id, TAILLE_VISIONNEUSE).catch(() => ""));   // échec : la vignette déjà affichée reste
+  let u = await (adressePrincipale || mini.adresse(p.id, TAILLE_VISIONNEUSE, { prioritaire: true }).catch(() => ""));   // échec : la vignette déjà affichée reste
   // échec (réseau du téléphone…) : un nouvel essai 2 s plus tard (2026-11-29), puis un message si rien n'est affiché
   if (!u && courantId === p.id) {
     await new Promise((ok) => setTimeout(ok, 2000));
-    if (courantId === p.id) u = await mini.adresse(p.id, TAILLE_VISIONNEUSE).catch(() => "");
+    if (courantId === p.id) u = await mini.adresse(p.id, TAILLE_VISIONNEUSE, { prioritaire: true }).catch(() => "");
   }
   if (courantId === p.id && u) {   // toujours la photo affichée (identifiant), jamais une préchargée voisine
     // la vignette d'attente reste jusqu'à ce que la grande image soit prête, puis le cadre reprend sa taille naturelle
@@ -1906,17 +1916,38 @@ let mesureGrille = null, mesureAffichage = null, premierEcranFait = false, finPr
 const premierEcran = new Promise((ok) => { finPremierEcran = () => { if (!premierEcranFait) { premierEcranFait = true; ok(); } }; });
 setTimeout(() => finPremierEcran(), 20000);
 function mesurerVis(ms) { if (mesuresVis.length < 500) mesuresVis.push(Math.round(ms)); }
+// Blocages de l'application (2026-12-02 : « au bout d'un moment l'application sature et ne répond plus ») : une minuterie
+// d'une seconde qui part avec plus de 2 s de retard = page bloquée par un calcul ; nombre et plus long blocage notés.
+const blocages = { n: 0, max: 0 };
+{
+  let attendu = Date.now() + 1000;
+  setInterval(() => {
+    const retard = Date.now() - attendu;
+    if (retard > 2000 && document.visibilityState === "visible") { blocages.n++; blocages.max = Math.max(blocages.max, retard); }
+    attendu = Date.now() + 1000;
+  }, 1000);
+}
 function noterMesures() {
-  if (!mesuresVis.length && mesureGrille === null) return;
+  const s = graphStats;
+  const reseauDur = s.surcharges || s.coupures || blocages.n;
+  if (!mesuresVis.length && mesureGrille === null && !reseauDur) return;
   const t = [...mesuresVis].sort((a, b) => a - b), med = t[Math.floor(t.length / 2)];
   const reseau = navigator.connection?.type || navigator.connection?.effectiveType || "?";
   noter("mesure", [mesureAffichage !== null ? `grille affichée en ${(mesureAffichage / 1000).toFixed(1)} s` : null,
     mesureGrille !== null ? `premier écran de la grille en ${(mesureGrille / 1000).toFixed(1)} s` : null,
     t.length ? `visionneuse : ${t.length} photo${t.length > 1 ? "s" : ""}, ${t.filter((x) => x < 100).length} déjà prête${t.length > 1 ? "s" : ""}, médiane ${(med / 1000).toFixed(1)} s, `
-      + `plus lente ${(t[t.length - 1] / 1000).toFixed(1)} s, plus de 2 s : ${t.filter((x) => x > 2000).length}` : null, `réseau ${reseau}`].filter(Boolean).join(" ; "));
+      + `plus lente ${(t[t.length - 1] / 1000).toFixed(1)} s, plus de 2 s : ${t.filter((x) => x > 2000).length}` : null,
+    s.surcharges ? `OneDrive « trop de demandes » : ${s.surcharges} fois, attente imposée jusqu'à ${s.attenteMax} s` : null,
+    s.coupures ? `sans réponse de OneDrive : ${s.coupures} fois` : null,
+    `demandes simultanées jusqu'à ${s.simultaneesMax}`,
+    blocages.n ? `page bloquée ${blocages.n} fois, jusqu'à ${(blocages.max / 1000).toFixed(1)} s` : null,
+    `réseau ${reseau}`].filter(Boolean).join(" ; "));
   mesuresVis.length = 0; mesureGrille = null; mesureAffichage = null;
+  Object.assign(s, { surcharges: 0, attenteMax: 0, coupures: 0, simultaneesMax: s.simultanees });
+  blocages.n = 0; blocages.max = 0;
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") noterMesures(); });
+window.addEventListener("pagehide", () => noterMesures());   // page rechargée à la main (appli bloquée) : mesures gardées
 // premier écran de la grille : toutes les vignettes visibles affichées (depuis le début du chargement de la page)
 function mesurerGrille() {
   const t0 = Date.now();
@@ -1958,7 +1989,7 @@ $("#vis-img").addEventListener("error", async () => {
   if (!id || !src || src !== mini.adresseConnue(id, TAILLE_VISIONNEUSE) || reessaiGrande === id) return;
   reessaiGrande = id;
   mini.oublier(id, TAILLE_VISIONNEUSE);
-  const u = await mini.adresse(id, TAILLE_VISIONNEUSE).catch(() => "");
+  const u = await mini.adresse(id, TAILLE_VISIONNEUSE, { prioritaire: true }).catch(() => "");
   if (courantId === id && u) img.src = u;
   else if (courantId === id) message("Cette photo n'a pas pu être chargée (réseau ?) : revenez-y dans un instant, ou touchez « Ouvrir dans OneDrive ».");
 });
