@@ -3,7 +3,7 @@ import * as auth from "./auth.js";
 import { CONFIG } from "./config.js";
 import { etat, charger, synchroniser, derniereSynchroInfo, telechargerBase, retirer, remettre, verification, lieuxPrets } from "./donnees.js";
 import { mettreALaCorbeille, restaurer } from "./suppression.js";
-import { deriver, filtrer, criteresVides, categories, comptesPersonnes, nomsDe, invalider } from "./filtres.js";
+import { deriver, filtrer, criteresVides, categories, comptesPersonnes, comptesFiltres, nomsDe, invalider } from "./filtres.js";
 import * as mini from "./miniatures.js";
 import * as rot from "./rotation.js";
 import { graph, statsReseau as graphStats } from "./graph.js";
@@ -243,7 +243,8 @@ function majConfirmer() {
 function etatAnalyse(t) { $("#etat-analyse").textContent = t; texteAnalyse = t; majEtatReco(); }
 // État de la reconnaissance, visible sous le résumé (et plus seulement dans le menu) : photos récentes pas encore
 // analysées, analyse en cours, visages à confirmer (retour du 2026-11-29 : « aucune reconnaissance vue »).
-let texteAnalyse = "", recoMasque = false;
+let texteAnalyse = "", recoMasque = false, texteRecalcul = "";
+function etatRecalcul(t) { texteRecalcul = t; majEtatReco(); }
 function nonAnalysees() {
   return journauxLus ? etat.photos.filter((p) => !p.cat && p.ty === "i" && !p.q && !J.dejaAnalysee(p.id) && (echecsParPhoto[p.id] || 0) < ECHECS_MAX).length : 0;
 }
@@ -259,6 +260,8 @@ function majEtatReco() {
   if (!analyseEnCours) confirmerEnCache = ecranConfirmer.nombre();
   const n = analyseEnCours ? 0 : nonAnalysees(), c = confirmerEnCache;
   const parts = [];
+  // recalcul de la reconnaissance (toutes les photos, soirée) : avancement en photos, visible ici (2026-12-02)
+  if (texteRecalcul) parts.push(texteRecalcul);
   if (analyseEnCours && texteAnalyse) parts.push(texteAnalyse.replace(/^Analyse des nouvelles photos/, "Analyse des visages"));
   else if (n) {
     const pause = conditionsAnalyse();
@@ -333,14 +336,15 @@ async function analyseFondSeul() {
   try {
     if (!R.pret()) await R.preparer((t) => etatAnalyse(t ? "Préparation de la reconnaissance — " + t : ""));
     // apprentissage : empreintes des visages ajoutés, puis références refaites si des noms ont changé depuis
-    await completerAjouts();
+    await completerAjouts((i, t) => etatAnalyse(`Analyse des nouvelles photos : apprentissage des visages encadrés à la main, ${i} / ${t}`));
+    etatAnalyse("Analyse des nouvelles photos : prise en compte des derniers noms donnés…");
     if (await R.majReferences().catch((e) => { console.warn("références", e); return false; })) noter("analyse", "Reconnaissance mise à jour avec les derniers noms donnés");
     for (const p of aFaire) {
       if (arretAnalyse) break;
       fin = conditionsAnalyse();
       if (fin) break;
       if (J.dejaAnalysee(p.id)) continue;   // faite entre-temps par un autre appareil (journaux relus en cours de route)
-      etatAnalyse(`Analyse des nouvelles photos : ${n + 1} / ${aFaire.length}`);
+      etatAnalyse(`Analyse des nouvelles photos : ${nf.format(n + 1)} / ${nf.format(aFaire.length)} photos`);
       try {
         J.ajouterAnalyse(p.id, await R.analyser(p));   // aucun visage trouvé = analyse valide, enregistrée
         n++; coupuresSuite = 0;
@@ -374,12 +378,14 @@ async function analyseFondSeul() {
 // Empreinte des visages encadrés à la main (apprentissage) : calculée dès que les modèles sont chargés ; null si aucun
 // visage n'a pu être lu dans le cadre (il garde son nom, mais n'aide pas la reconnaissance).
 let completionEnCours = false;
-async function completerAjouts() {
+async function completerAjouts(progres = () => {}) {
   if (!R.pret() || completionEnCours) return;
   completionEnCours = true;
   let n = 0;
   try {
-    for (const a of J.ajoutsSansEmpreinte()) {
+    const liste = J.ajoutsSansEmpreinte();
+    for (const [i, a] of liste.entries()) {
+      progres(i + 1, liste.length);
       const p = etat.parId.get(a.photo);
       if (!p) continue;
       let e;
@@ -389,7 +395,7 @@ async function completerAjouts() {
       J.completerEmpreinte(a.cle, e ? R.enBase64(e) : null);
       n++;
     }
-    if (n) await J.enregistrer().catch((err) => console.warn("journal", err));
+    if (n) J.enregistrer().catch((err) => console.warn("journal", err));   // écriture regroupée : on n'attend pas
   } finally { completionEnCours = false; }
 }
 ecranConfirmer.installer({
@@ -1175,6 +1181,15 @@ function annees() {
   anneesComptees = { photos: etat.photos, cle, derive: deriver(), liste: [...n.entries()].sort((a, b) => b[0].localeCompare(a[0])) };
   return anneesComptees.liste;
 }
+// Nombre de photos de chaque filtre (2026-12-02), recalculé seulement quand les filtres ou les photos changent.
+let filtresComptes = null;
+function comptesF() {
+  const cle = JSON.stringify(criteres);
+  if (filtresComptes?.photos === etat.photos && filtresComptes.cle === cle && filtresComptes.derive === deriver()) return filtresComptes.r;
+  filtresComptes = { photos: etat.photos, cle, derive: deriver(), r: comptesFiltres(criteres) };
+  return filtresComptes.r;
+}
+const nb = (n) => el("span", { class: "nb" }, ` (${nf.format(n || 0)})`);
 // Une liste déroulante prend la largeur de sa plus longue option : on l'ajuste au texte affiché.
 const mesureur = document.createElement("canvas").getContext("2d");
 function ajusterLargeur(s) {
@@ -1205,8 +1220,9 @@ function majBandeau() {
       // état relu au moment du toucher (jamais celui de l'affichage) : deux touchers rapides ne dédoublent rien
       onclick: () => { const on = !c.exclus.includes(k); c.exclus = on ? [...c.exclus, k] : c.exclus.filter((s) => s !== k); rafraichir(); } },
       // écran étroit : « Admin. » (le bandeau, avec « Captures », doit tenir sur deux lignes)
-      k === "admin" ? [el("span", { class: "long" }, libelleCategorie(k)), el("span", { class: "court" }, "Admin.")] : libelleCategorie(k));
+      k === "admin" ? [el("span", { class: "long" }, libelleCategorie(k)), el("span", { class: "court" }, "Admin."), nb(nc.cats[k])] : [libelleCategorie(k), nb(nc.cats[k])]);
   };
+  const nc = comptesF();
   $("#bandeau").replaceChildren(
     selecteur("Année", valAnnee, optAnnees, (v) => {
       if (v === "perso") return;
@@ -1350,6 +1366,7 @@ function ouvrirFiltres() {
   const annees = [...new Set(etat.photos.map((p) => p.dt.slice(0, 4)).filter((a) => /^\d{4}$/.test(a)))].sort();
   const mois = (id, val) => el("input", { type: "month", id, value: val, min: annees[0] + "-01", max: annees.at(-1) + "-12" });
   const libAc = etat.reglages.libelle_ac || "Photos à part";
+  const nc = comptesF();   // nombre de photos de chaque choix (2026-12-02)
   // personnes : plusieurs noms, avec « toutes » (ET) ou « au moins une » (OU)
   comptes ||= comptesPersonnes(criteres.auto);
   const ajoutNom = el("input", { id: "f-nom-ajout", type: "text", list: "f-noms-connus", placeholder: "Ajouter une personne…", autocomplete: "off", enterkeyhint: "done" });
@@ -1375,18 +1392,21 @@ function ouvrirFiltres() {
         : [el("span", { class: "petit" }, "Aucune personne choisie.")])),
       el("datalist", { id: "f-noms-connus" }, ...comptes.slice(0, 400).map(([n]) => el("option", { value: n }))),
       el("div", { class: "ligne-outils" }, ajoutNom, el("button", { type: "button", onclick: ajouter }, "Ajouter")),
-      choix("f-modenoms", c.modeNoms, [["et", "Toutes ces personnes sur la photo (ET)"], ["ou", "Au moins l'une d'elles (OU)"]])),
-    groupe(libAc, el("label", {}, el("input", { type: "checkbox", id: "f-ac", checked: c.ac }), `Inclure les « ${libAc} »`),
+      choix("f-modenoms", c.modeNoms, [["et", ["Toutes ces personnes sur la photo (ET)", ...(c.noms.length ? [nb(nc.modeNoms.et)] : [])]],
+        ["ou", ["Au moins l'une d'elles (OU)", ...(c.noms.length ? [nb(nc.modeNoms.ou)] : [])]]])),
+    groupe(libAc, el("label", {}, el("input", { type: "checkbox", id: "f-ac", checked: c.ac }), `Inclure les « ${libAc} »`, nb(nc.ac)),
       el("p", { class: "petit" }, (etat.reglages.description_ac || "") + " Exclues par défaut.")),
     groupe("Période précise", el("div", { class: "ligne-champs" }, el("label", {}, "du ", mois("f-debut", c.debut)), el("label", {}, "au ", mois("f-fin", c.fin)))),
     groupe("Événement", el("select", { id: "f-ev" }, el("option", { value: "" }, "Tous"),
       ...evs.map(([k, E]) => el("option", { value: k, selected: c.evenement === k }, `${k} (${nf.format(E.n)})`)))),
     groupe("Lieu", el("select", { id: "f-lieu" }, el("option", { value: "" }, "Partout"), ...optionsLieux),
       el("p", { class: "petit" }, d.lieuxCharges ? "Localité la plus proche des coordonnées GPS de la photo, calculée sur l'appareil." : "Liste des lieux indisponible pour le moment.")),
-    groupe("Visages", choix("f-vis", c.visages, [["tout", "Indifférent"], ["avec", "Avec visages"], ["sans", "Sans visage"]])),
-    groupe("Noms proposés automatiquement", choix("f-auto", c.auto, [["sur", "Les sûrs"], ["tous", "Sûrs et probables"], ["aucun", "Aucun"]])),
-    groupe("Type", choix("f-type", c.type, [["tout", "Tout"], ["photo", "Photos"], ["video", "Vidéos"]])),
-    groupe("Doublons", el("label", {}, el("input", { type: "checkbox", id: "f-quar", checked: c.quarantaine }), "Afficher la quarantaine des doublons")),
+    groupe("Visages", choix("f-vis", c.visages, [["tout", ["Indifférent", nb(nc.visages.avec + nc.visages.sans)]],
+      ["avec", ["Avec visages", nb(nc.visages.avec)]], ["sans", ["Sans visage", nb(nc.visages.sans)]]])),
+    groupe("Noms proposés automatiquement", choix("f-auto", c.auto, [["sur", ["Les sûrs", nb(nc.auto.sur)]],
+      ["tous", ["Sûrs et probables", nb(nc.auto.tous)]], ["aucun", ["Aucun", nb(nc.auto.aucun)]]])),
+    groupe("Type", choix("f-type", c.type, [["tout", ["Tout", nb(nc.type.photo + nc.type.video)]], ["photo", ["Photos", nb(nc.type.photo)]], ["video", ["Vidéos", nb(nc.type.video)]]])),
+    groupe("Doublons", el("label", {}, el("input", { type: "checkbox", id: "f-quar", checked: c.quarantaine }), "Afficher la quarantaine des doublons", nb(nc.quarantaine))),
   );
   if ($("#filtres").hidden) history.pushState("panneau", "");
   $("#filtres").hidden = false;
@@ -1472,7 +1492,8 @@ async function recalculer(photos, { soiree = [], titre }) {
   recalculEnCours = true;
   try {
     message(`${titre} : préparation…`, null, null, 600000);
-    await R.preparerClassement((t) => { $("#toast-texte").textContent = `${titre} : ${t}`; });
+    etatRecalcul(`${titre} : préparation…`);
+    await R.preparerClassement((t) => { $("#toast-texte").textContent = `${titre} : ${t}`; etatRecalcul(`${titre} : ${t}`); });
     const ids = new Set(photos.map((p) => p.id));
     const visages = [];
     const vu = new Set();
@@ -1485,6 +1506,13 @@ async function recalculer(photos, { soiree = [], titre }) {
     // des visages peut être reconstruite pendant le calcul, par une synchronisation)
     const visible = (v) => (v.auto && v.niveau >= 1 ? `${v.auto}|${v.niveau}` : "");
     const avant = new Map(visages.map((x) => [x.cle, visible(x.v)]));
+    // avancement en PHOTOS (demande du 2026-12-02) : rang de la photo de chaque visage (visages d'une photo à la suite)
+    const rangPhoto = new Int32Array(visages.length);
+    for (let k = 0, r = 0; k < visages.length; k++) { if (k && visages[k].p.id !== visages[k - 1].p.id) r++; rangPhoto[k] = r + 1; }
+    const totalPhotos = visages.length ? rangPhoto[visages.length - 1] : 0;
+    const avancement = (k) => `${titre} : ${nf.format(k ? rangPhoto[Math.min(k, visages.length) - 1] : 0)} / ${nf.format(totalPhotos)} photos`
+      + ` (${nf.format(k)} / ${nf.format(visages.length)} visages)…`;
+    etatRecalcul(avancement(0));
     // par paquets d'environ 1 000 visages (photo entière dans un même paquet) : chaque paquet est appliqué et
     // enregistré aussitôt ; une coupure du fil de calcul refait les références puis reprend le paquet (audit n° 7)
     let dernier = 0, faits = 0, enregistre = true;
@@ -1492,7 +1520,7 @@ async function recalculer(photos, { soiree = [], titre }) {
       let fin = Math.min(visages.length, debut + 1000);
       while (fin < visages.length && visages[fin].p.id === visages[fin - 1].p.id) fin++;
       const paquet = visages.slice(debut, fin);
-      const progres = (i) => { if (Date.now() - dernier > 400) { dernier = Date.now(); $("#toast-texte").textContent = `${titre} : ${nf.format(faits + i)} / ${nf.format(visages.length)} visages…`; } };
+      const progres = (i) => { if (Date.now() - dernier > 400) { dernier = Date.now(); const t = avancement(faits + i); $("#toast-texte").textContent = t; etatRecalcul(t); } };
       let res;
       for (let essai = 0; ; essai++) {
         try { res = await R.reclasser(paquet, { soiree, progres }); break; }
@@ -1522,7 +1550,7 @@ async function recalculer(photos, { soiree = [], titre }) {
   } catch (e) {
     console.warn("recalcul", e);
     message(`${titre} impossible pour l'instant : ${messageErreur(e)}`);
-  } finally { recalculEnCours = false; }
+  } finally { recalculEnCours = false; etatRecalcul(""); }
 }
 async function recoTout() {
   if (!(await confirmer({ titre: "Mettre à jour la reconnaissance sur toutes les photos ?", bouton: "Mettre à jour", danger: false,

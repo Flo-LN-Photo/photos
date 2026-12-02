@@ -164,6 +164,51 @@ export function filtrer(c) {
   return sortie;
 }
 
+// Nombre de photos concernées par chaque filtre (demande du 2026-12-02), avec les AUTRES filtres actifs, comme pour les
+// années : pour chaque filtre, on compte les photos qui passent tous les autres critères et qui relèvent de ce choix.
+// Un seul passage sur les photos. Rend { cats: {k: n}, type: {photo, video}, visages: {avec, sans}, ac, quarantaine,
+// auto: {sur, tous, aucun}, modeNoms: {et, ou} }.
+export function comptesFiltres(c) {
+  const d = deriver();
+  const exclus = new Set(c.exclus);
+  const r = { cats: {}, type: { photo: 0, video: 0 }, visages: { avec: 0, sans: 0 }, ac: 0, quarantaine: 0,
+    auto: { sur: 0, tous: 0, aucun: 0 }, modeNoms: { et: 0, ou: 0 } };
+  const nomsOk = (pr, auto, mode) => {
+    if (!c.noms.length) return true;
+    const n = nomsDe(pr, auto);
+    return mode === "ou" ? c.noms.some((x) => n.has(x)) : c.noms.every((x) => n.has(x));
+  };
+  const acOk = (pr, auto) => c.ac || !(auto === "aucun" ? pr.acManuel : pr.ac);
+  for (const p of etat.photos) {
+    const pr = d.props.get(p.id);
+    // critères qui ne sont comptés pour aucun filtre ci-dessous : toujours appliqués
+    if (c.debut && (!p.dt || p.dt.slice(0, 7) < c.debut)) continue;
+    if (c.fin && (!p.dt || p.dt.slice(0, 7) > c.fin)) continue;
+    if (c.evenement && pr.ev !== c.evenement) continue;
+    if (c.lieu && (c.lieu.startsWith("p:") ? pr.pays !== c.lieu.slice(2) : pr.lieu !== c.lieu)) continue;
+    if (c.zone && !dansZone(p, c.zone)) continue;
+    const ok = {
+      q: !p.q || c.quarantaine,
+      type: c.type === "tout" || (c.type === "photo" ? p.ty === "i" : p.ty === "v"),
+      ac: acOk(pr, c.auto),
+      cat: !(exclus.size && pr.cats.some((k) => exclus.has(k))),
+      vis: c.visages === "tout" || (c.visages === "avec" ? !!pr.nVis : !pr.nVis),
+      noms: nomsOk(pr, c.auto, c.modeNoms),
+    };
+    const sauf = (cle) => Object.entries(ok).every(([k, v]) => k === cle || v);
+    if (sauf("cat")) for (const k of pr.cats) r.cats[k] = (r.cats[k] || 0) + 1;
+    if (sauf("type")) r.type[p.ty === "v" ? "video" : "photo"]++;
+    if (sauf("vis")) r.visages[pr.nVis ? "avec" : "sans"]++;
+    if (sauf("ac") && (c.auto === "aucun" ? pr.acManuel : pr.ac)) r.ac++;
+    if (sauf("q") && p.q) r.quarantaine++;
+    if (ok.q && ok.type && ok.cat && ok.vis) {
+      for (const a of ["sur", "tous", "aucun"]) if (acOk(pr, a) && nomsOk(pr, a, c.modeNoms)) r.auto[a]++;
+      if (ok.ac) for (const m of ["et", "ou"]) if (nomsOk(pr, c.auto, m)) r.modeNoms[m]++;
+    }
+  }
+  return r;
+}
+
 export function comptesPersonnes(auto) {
   const d = deriver();
   const n = new Map();
