@@ -1,12 +1,12 @@
-﻿// Service worker : met en cache le code de l'application (jamais les photos ni les donnÃ©es) pour dÃ©marrer hors ligne.
-// RÃ¨gle de cohÃ©rence (audit du 2026-11-28, N4) : une page est servie entiÃ¨rement par une seule version du code.
-//  - Le cache d'une version n'est rempli qu'Ã  l'installation de cette version (jamais pendant l'usage).
-//  - La dÃ©cision Â« rÃ©seau ou cache Â» est prise une fois, au chargement de la page : si la page vient du cache (rÃ©seau
-//    absent ou trop lent, 3 s), tous ses fichiers viennent du mÃªme cache ; sinon tous du rÃ©seau.
-//  - Une nouvelle version s'installe en arriÃ¨re-plan puis attend : l'application propose Â« Mettre Ã  jour Â», qui
+// Service worker : met en cache le code de l'application (jamais les photos ni les données) pour démarrer hors ligne.
+// Règle de cohérence (audit du 2026-11-28, N4) : une page est servie entièrement par une seule version du code.
+//  - Le cache d'une version n'est rempli qu'à l'installation de cette version (jamais pendant l'usage).
+//  - La décision « réseau ou cache » est prise une fois, au chargement de la page : si la page vient du cache (réseau
+//    absent ou trop lent, 3 s), tous ses fichiers viennent du même cache ; sinon tous du réseau.
+//  - Une nouvelle version s'installe en arrière-plan puis attend : l'application propose « Mettre à jour », qui
 //    l'active et recharge la page (jamais de changement de version au milieu d'un chargement).
-const VERSION = "pf-2026-12-02f";   // mÃªme date-lettre que VERSION_APPLI dans js/activite.js
-const RESSOURCES = "pf-ressources-v1";   // onnxruntime (15 Mo) : hors version, gardÃ© d'une mise Ã  jour Ã  l'autre
+const VERSION = "pf-2026-12-02g";   // même date-lettre que VERSION_APPLI dans js/activite.js
+const RESSOURCES = "pf-ressources-v1";   // onnxruntime (15 Mo) : hors version, gardé d'une mise à jour à l'autre
 const FICHIERS = ["./", "index.html", "styles.css", "manifest.webmanifest", "icones/icone.svg", "icones/icone-192.png", "icones/icone-512.png",
   "js/app.js", "js/noms.js", "js/ecran-personne.js", "js/propositions.js", "js/auth.js", "js/config.js", "js/graph.js", "js/donnees.js", "js/filtres.js", "js/miniatures.js", "js/stockage.js",
   "js/lieux.js", "js/envoi.js", "js/ecran-envoi.js", "js/suppression.js", "js/journal.js", "js/reconnaissance.js",
@@ -17,14 +17,14 @@ const FICHIERS = ["./", "index.html", "styles.css", "manifest.webmanifest", "ico
 const DELAI_RESEAU = 3000;
 const VERSIONNES = new Set(FICHIERS.map((f) => new URL(f, self.registration.scope).href));
 const PAGE = new URL("index.html", self.registration.scope).href;
-const pagesEnCache = new Set();   // pages (clients) chargÃ©es depuis le cache : leurs fichiers aussi
+const pagesEnCache = new Set();   // pages (clients) chargées depuis le cache : leurs fichiers aussi
 
 self.addEventListener("install", (e) => {
-  // Â« reload Â» : jamais une copie pÃ©rimÃ©e du cache HTTP (10 min sur GitHub Pages) sous le nouveau numÃ©ro de version
+  // « reload » : jamais une copie périmée du cache HTTP (10 min sur GitHub Pages) sous le nouveau numéro de version
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FICHIERS.map((u) => new Request(u, { cache: "reload" })))));
 });
-// Seules les anciennes versions du code sont effacÃ©es (Â« pf-AAAA-â€¦ Â») : modÃ¨les de reconnaissance (Â« pf-donnees-v1 Â»)
-// et onnxruntime (Â« pf-ressources-v1 Â») survivent aux mises Ã  jour.
+// Seules les anciennes versions du code sont effacées (« pf-AAAA-… ») : modèles de reconnaissance (« pf-donnees-v1 »)
+// et onnxruntime (« pf-ressources-v1 ») survivent aux mises à jour.
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys().then((cles) => Promise.all(cles.filter((k) => k !== VERSION && /^pf-\d{4}-/.test(k)).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
@@ -46,11 +46,11 @@ async function navigation(e) {
 async function fichierVersionne(e) {
   const cache = await caches.open(VERSION);
   if (pagesEnCache.has(e.clientId)) return (await cache.match(e.request, { ignoreSearch: true })) || fetch(e.request);
-  try { return await fetch(e.request, { cache: "no-cache" }); }   // rÃ©seau, comme la page ; pas d'Ã©criture au cache
+  try { return await fetch(e.request, { cache: "no-cache" }); }   // réseau, comme la page ; pas d'écriture au cache
   catch { return (await cache.match(e.request, { ignoreSearch: true })) || Response.error(); }
 }
 
-async function ressource(e) {   // autres fichiers du site (onnxruntime) : rÃ©seau d'abord, copie gardÃ©e hors version
+async function ressource(e) {   // autres fichiers du site (onnxruntime) : réseau d'abord, copie gardée hors version
   const url = new URL(e.request.url);
   const cache = await caches.open(RESSOURCES);
   const enCache = await cache.match(e.request, { ignoreSearch: true });
