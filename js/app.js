@@ -137,7 +137,7 @@ function activerMiseAJour(essai = 0) {
   // journal à écrire : écrit d'abord, la mise à jour suit (la page rechargée l'aurait coupé) ; s'il ne peut pas être
   // écrit (hors ligne), la mise à jour attend une prochaine fois
   if (J.aEnregistrer() || J.enCours()) {
-    if (essai < 3) J.enregistrer().catch(() => {}).finally(() => setTimeout(() => activerMiseAJour(essai + 1), 500));
+    if (essai < 3) J.enregistrer({ maintenant: true }).catch(() => {}).finally(() => setTimeout(() => activerMiseAJour(essai + 1), 500));
     return;
   }
   regSW?.waiting?.postMessage({ type: "activer" });
@@ -1937,13 +1937,13 @@ function noterMesures() {
     mesureGrille !== null ? `premier écran de la grille en ${(mesureGrille / 1000).toFixed(1)} s` : null,
     t.length ? `visionneuse : ${t.length} photo${t.length > 1 ? "s" : ""}, ${t.filter((x) => x < 100).length} déjà prête${t.length > 1 ? "s" : ""}, médiane ${(med / 1000).toFixed(1)} s, `
       + `plus lente ${(t[t.length - 1] / 1000).toFixed(1)} s, plus de 2 s : ${t.filter((x) => x > 2000).length}` : null,
-    s.surcharges ? `OneDrive « trop de demandes » : ${s.surcharges} fois, attente imposée jusqu'à ${s.attenteMax} s` : null,
+    s.surcharges ? `OneDrive « trop de demandes » : ${s.surcharges} fois (${Object.entries(s.parGenre).map(([g, n]) => `${g} ${n}`).join(", ")}), attente imposée jusqu'à ${s.attenteMax} s` : null,
     s.coupures ? `sans réponse de OneDrive : ${s.coupures} fois` : null,
     `demandes simultanées jusqu'à ${s.simultaneesMax}`,
     blocages.n ? `page bloquée ${blocages.n} fois, jusqu'à ${(blocages.max / 1000).toFixed(1)} s` : null,
     `réseau ${reseau}`].filter(Boolean).join(" ; "));
   mesuresVis.length = 0; mesureGrille = null; mesureAffichage = null;
-  Object.assign(s, { surcharges: 0, attenteMax: 0, coupures: 0, simultaneesMax: s.simultanees });
+  Object.assign(s, { surcharges: 0, attenteMax: 0, coupures: 0, simultaneesMax: s.simultanees, parGenre: {} });
   blocages.n = 0; blocages.max = 0;
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") noterMesures(); });

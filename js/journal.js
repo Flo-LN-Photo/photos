@@ -131,7 +131,7 @@ export function retablir(cle, ancienne) {
 // Le journal n'étant pas gardé sur l'appareil, il est aussi écrit quand l'application passe en arrière-plan.
 let enregistrement = null, modifie = false, arrete = false;
 export const aEnregistrer = () => modifie && !arrete;
-export const enCours = () => !!enregistrement;
+export const enCours = () => !!enregistrement || !!attenteEcriture;
 export function arreter() { arrete = true; }   // déconnexion : plus aucune écriture
 
 // Empreintes des visages (audit I10, 2026-11-29) : 512 nombres par visage (≈ 1,4 Ko), qui faisaient l'essentiel du
@@ -186,7 +186,37 @@ async function ecrireUneFois() {
     } catch (e2) { modifie = true; throw e2; }
   }
 }
-export function enregistrer() {
+// Écritures regroupées (2026-12-02) : chaque nom donné réécrivait aussitôt tout le journal (≈ 0,6 Mo) ; en nommant un
+// visage toutes les 2 à 4 s, OneDrive finissait par répondre « trop de demandes » (57 fois en quelques minutes, attentes
+// imposées jusqu'à 60 s, photo de la visionneuse attendue 58 s). Maintenant : une écriture 5 s après le dernier
+// changement (20 s au plus après le premier) ; tout de suite au passage en arrière-plan, à la fermeture et avant une
+// mise à jour de l'application (maintenant: true).
+export const REGROUPER = 5000, REGROUPER_MAX = 20000;
+let attenteEcriture = null;   // { debut, minuterie, promesse, ok, ko }
+export function enregistrer({ maintenant = false } = {}) {
+  if (arrete) return Promise.resolve();
+  if (maintenant) {
+    const a = attenteEcriture;
+    if (a) { clearTimeout(a.minuterie); attenteEcriture = null; }
+    const p = ecrireMaintenant();
+    if (a) p.then(a.ok, a.ko);
+    return p;
+  }
+  if (!attenteEcriture) {
+    let ok, ko;
+    const promesse = new Promise((o, k) => { ok = o; ko = k; });
+    promesse.catch(() => {});   // l'échec est traité par l'appelant ; jamais de rejet « non traité »
+    attenteEcriture = { debut: Date.now(), promesse, ok, ko };
+  }
+  const a = attenteEcriture;
+  clearTimeout(a.minuterie);
+  a.minuterie = setTimeout(() => {
+    if (attenteEcriture === a) attenteEcriture = null;
+    ecrireMaintenant().then(a.ok, a.ko);
+  }, Math.max(0, Math.min(REGROUPER, a.debut + REGROUPER_MAX - Date.now())));
+  return a.promesse;
+}
+function ecrireMaintenant() {
   if (arrete) return Promise.resolve();
   if (enregistrement) return enregistrement;
   enregistrement = (async () => {
@@ -201,7 +231,7 @@ export function enregistrer() {
   return enregistrement;
 }
 // passage en arrière-plan ou fermeture : écrire ce qui reste (le journal n'est pas gardé sur l'appareil)
-const auRevoir = () => { if (modifie && !arrete) enregistrer().catch((e) => console.warn("journal", e)); };
+const auRevoir = () => { if (modifie && !arrete) enregistrer({ maintenant: true }).catch((e) => console.warn("journal", e)); };
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") auRevoir(); });
 window.addEventListener("pagehide", auRevoir);
 

@@ -6,8 +6,14 @@ const attendre = (ms) => new Promise((r) => setTimeout(r, ms));
 const SURCHARGE = new Set([429, 503, 504]);   // à réessayer plus tard (Retry-After)
 // Compteurs pour les mesures du journal d'activité (2026-12-02 : attentes de 10 à 25 s sur le PC, cause à confirmer) :
 // refus « trop de demandes » de OneDrive et attente imposée la plus longue, coupures (pas de réponse), requêtes simultanées.
-export const statsReseau = { surcharges: 0, attenteMax: 0, coupures: 0, simultanees: 0, simultaneesMax: 0 };
-const noterSurcharge = (s) => { statsReseau.surcharges++; statsReseau.attenteMax = Math.max(statsReseau.attenteMax, s); };
+export const statsReseau = { surcharges: 0, attenteMax: 0, coupures: 0, simultanees: 0, simultaneesMax: 0, parGenre: {} };
+const noterSurcharge = (s, genre = "autre") => {
+  statsReseau.surcharges++; statsReseau.attenteMax = Math.max(statsReseau.attenteMax, s);
+  statsReseau.parGenre[genre] = (statsReseau.parGenre[genre] || 0) + 1;
+};
+// genre d'une requête refusée, pour les mesures : écriture de fichier, liste, synchronisation, lot (aperçus…)
+const genreDe = (methode, url) => (url.includes("/$batch") ? "lot" : url.includes("/delta") ? "synchro"
+  : /\/content|createUploadSession/.test(url) ? (methode === "GET" ? "lecture" : "écriture") : url.includes("/children") ? "liste" : methode === "GET" ? "lecture" : "autre");
 
 // options : method, body, headers, delai (ms), brut (réponse fetch), rejouable (nouvel essai après une coupure réseau ;
 // par défaut oui sauf pour POST : une restauration faite puis rejouée serait comptée en échec).
@@ -37,7 +43,7 @@ export async function graph(chemin, options = {}) {
     if (r.status === 401 && essai === 0) { oublierAcces(); continue; }
     if (SURCHARGE.has(r.status) && essai < 5) {
       const s = Math.min(60, +(r.headers.get("Retry-After") || 3));
-      noterSurcharge(s);
+      noterSurcharge(s, genreDe(methode, url));
       await attendre(s * 1000);
       continue;
     }
@@ -86,7 +92,7 @@ export async function lotRequetes(requetes, progres) {
         } else sorties[j] = { status: rep.status, body: rep.body };
       }
       indices = aRefaire;
-      if (indices.length) { noterSurcharge(Math.min(30, delai)); await attendre(Math.min(30, delai) * 1000); }
+      if (indices.length) { noterSurcharge(Math.min(30, delai), "dans un lot"); await attendre(Math.min(30, delai) * 1000); }
     }
     progres?.(Math.min(i + 20, requetes.length), requetes.length);
   }
