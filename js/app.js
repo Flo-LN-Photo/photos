@@ -1,7 +1,7 @@
 // Interface : grille par mois (défilement virtuel), recherche par nom, filtres, visionneuse, personnes, événements.
 import * as auth from "./auth.js";
 import { CONFIG } from "./config.js";
-import { etat, charger, synchroniser, derniereSynchroInfo, telechargerBase, retirer, remettre, verification, lieuxPrets } from "./donnees.js";
+import { etat, charger, synchroniser, derniereSynchroInfo, telechargerBase, retirer, remettre, verification, lieuxPrets, chargerInfos } from "./donnees.js";
 import { mettreALaCorbeille, restaurer } from "./suppression.js";
 import { deriver, filtrer, criteresVides, categories, comptesPersonnes, comptesFiltres, nomsDe, invalider } from "./filtres.js";
 import * as mini from "./miniatures.js";
@@ -44,6 +44,9 @@ const MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", 
 const moisDe = (d) => (d && /^\d{4}-\d\d/.test(d) ? `${MOIS[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}` : "Date inconnue");
 const nf = new Intl.NumberFormat("fr-FR");
 const de = (nom) => (/^[aeiouyhàâäéèêëîïôöùûü]/i.test(nom) ? "d'" : "de ") + nom;   // élision devant une voyelle ou un h muet
+// date tirée d'un nom (« 2006 », « 2006-08 », « 2006-08-21 ») en toutes lettres, à sa précision
+const MOIS_FR = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+const dateNom = (d) => (d.length === 4 ? d : d.length === 7 ? `${MOIS_FR[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}` : `le ${+d.slice(8, 10)} ${MOIS_FR[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}`);
 const court = (nom) => nom;   // les noms complets sont gardés (homonymes possibles)
 
 let criteres = criteresVides();
@@ -188,6 +191,8 @@ async function demarrer() {
   // synchronisation (elle attend toujours la fin de cette vérification, voir uneSynchro)
   verification.then((change) => { if (change) { donneesChangees(); rafraichirFond(); majInfosMenu(); } });
   lieuxPrets.then(() => { donneesChangees(); rafraichirFond(); });
+  // date et lieu tirés des noms des dossiers et des fichiers (2026-12-02) : après le premier écran
+  premierEcran.then(() => chargerInfos()).then((ok) => { if (ok) { donneesChangees(); rafraichirFond(); } }).catch((e) => console.warn("infos des noms", e));
   synchroniserDiscret();
   albums.charger().catch((e) => console.warn("albums", e));   // paniers d'album (fichier partagé dans OneDrive)
   idees.reprendre();   // idée notée hors ligne lors d'une session précédente
@@ -1832,11 +1837,12 @@ async function ouvrir(i, sens = 0, garderListe = false) {
       if (j >= 0) ouvrir(j, 0, true); else retour();
     } }, `Retirer de l'album « ${albums.albumOuvert()} »`)) : null,
     el("p", {}, el("b", {}, p.nom), " — ", pr.chemin.replace(/^Images\/?/, "") || "Images"),
-    el("p", { class: "petit" }, [p.date ? (p.dsrc === "f" || p.dsrc === "r" ? `Fichier modifié le ${p.date.replace("T", " à ")} (date de prise de vue inconnue)`
+    el("p", { class: "petit" }, [p.dNom ? `Vers ${dateNom(p.dNom)} (d'après le nom du dossier ou du fichier)` : p.date ? (p.dsrc === "f" || p.dsrc === "r" ? `Fichier modifié le ${p.date.replace("T", " à ")} (date de prise de vue inconnue)`
       : !p.dt ? `Date de l'appareil : ${p.date.replace("T", " à ")} (sans doute fausse)`
       : `Prise le ${p.date.replace("T", " à ")}${p.dsrc === "n" ? " (d'après le nom du fichier)" : ""}`) : "", p.app, pr.wa ? "WhatsApp" : null, pr.tel ? "téléphone " + de(pr.tel) : null, pr.ac ? etat.reglages.libelle_ac : null,
       pr.admin === "document" ? "document" : pr.admin === "capture" ? "capture d'écran" : null].filter(Boolean).join(" · ")),
-    lieu ? el("p", { class: "petit" }, `Lieu : ${libelle(lieu)} (${p.lat.toFixed(4)}, ${p.lon.toFixed(4)})`) : null,
+    lieu ? el("p", { class: "petit" }, lieu.approx ? `Lieu : ${libelle(lieu)} (d'après le nom du dossier ou du fichier)`
+      : `Lieu : ${libelle(lieu)} (${p.lat.toFixed(4)}, ${p.lon.toFixed(4)})`) : null,
     el("p", {}, el("button", { onclick: () => ouvrirOneDrive(p.id) }, p.ty === "v" ? "Lire dans OneDrive" : "Ouvrir dans OneDrive")),
   ].filter(Boolean));
   // photos voisines préchargées (5 devant dans le sens du défilement, 1 derrière ; 2 devant en données mobiles)
