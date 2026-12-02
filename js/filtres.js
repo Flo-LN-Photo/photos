@@ -187,23 +187,29 @@ export function comptesFiltres(c) {
     if (c.evenement && pr.ev !== c.evenement) continue;
     if (c.lieu && (c.lieu.startsWith("p:") ? pr.pays !== c.lieu.slice(2) : pr.lieu !== c.lieu)) continue;
     if (c.zone && !dansZone(p, c.zone)) continue;
-    const ok = {
-      q: !p.q || c.quarantaine,
-      type: c.type === "tout" || (c.type === "photo" ? p.ty === "i" : p.ty === "v"),
-      ac: acOk(pr, c.auto),
-      cat: !(exclus.size && pr.cats.some((k) => exclus.has(k))),
-      vis: c.visages === "tout" || (c.visages === "avec" ? !!pr.nVis : !pr.nVis),
-      noms: nomsOk(pr, c.auto, c.modeNoms),
-    };
-    const sauf = (cle) => Object.entries(ok).every(([k, v]) => k === cle || v);
-    if (sauf("cat")) for (const k of pr.cats) r.cats[k] = (r.cats[k] || 0) + 1;
-    if (sauf("type")) r.type[p.ty === "v" ? "video" : "photo"]++;
-    if (sauf("vis")) r.visages[pr.nVis ? "avec" : "sans"]++;
-    if (sauf("ac") && (c.auto === "aucun" ? pr.acManuel : pr.ac)) r.ac++;
-    if (sauf("q") && p.q) r.quarantaine++;
-    if (ok.q && ok.type && ok.cat && ok.vis) {
-      for (const a of ["sur", "tous", "aucun"]) if (acOk(pr, a) && nomsOk(pr, a, c.modeNoms)) r.auto[a]++;
-      if (ok.ac) for (const m of ["et", "ou"]) if (nomsOk(pr, c.auto, m)) r.modeNoms[m]++;
+    // sans allocation par photo (1re version : 0,75 s sur 98 000 photos, refait après chaque changement)
+    const okQ = !p.q || c.quarantaine;
+    const okT = c.type === "tout" || (c.type === "photo" ? p.ty === "i" : p.ty === "v");
+    const okA = acOk(pr, c.auto);
+    let okC = true;
+    if (exclus.size) for (const k of pr.cats) if (exclus.has(k)) { okC = false; break; }
+    const okV = c.visages === "tout" || (c.visages === "avec" ? !!pr.nVis : !pr.nVis);
+    const okN = nomsOk(pr, c.auto, c.modeNoms);
+    const echecs = !okQ + !okT + !okA + !okC + !okV + !okN;
+    if (echecs > 1) continue;
+    // « sauf x » : tous les autres critères passent (aucun échec, ou le seul échec est x)
+    if (echecs === 0 || !okC) for (const k of pr.cats) r.cats[k] = (r.cats[k] || 0) + 1;
+    if (echecs === 0 || !okT) r.type[p.ty === "v" ? "video" : "photo"]++;
+    if (echecs === 0 || !okV) r.visages[pr.nVis ? "avec" : "sans"]++;
+    if ((echecs === 0 || !okA) && (c.auto === "aucun" ? pr.acManuel : pr.ac)) r.ac++;
+    if ((echecs === 0 || !okQ) && p.q) r.quarantaine++;
+    if (okQ && okT && okC && okV) {
+      if (!c.noms.length && c.ac) { r.auto.sur++; r.auto.tous++; r.auto.aucun++; }
+      else for (const a of ["sur", "tous", "aucun"]) if (acOk(pr, a) && nomsOk(pr, a, c.modeNoms)) r.auto[a]++;
+      if (okA) {
+        if (!c.noms.length) { r.modeNoms.et++; r.modeNoms.ou++; }
+        else for (const m of ["et", "ou"]) if (nomsOk(pr, c.auto, m)) r.modeNoms[m]++;
+      }
     }
   }
   return r;
