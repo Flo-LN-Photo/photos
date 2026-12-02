@@ -33,6 +33,19 @@ function eventDe(chemin, niveau2) {
   return seg[1];
 }
 
+// Lieu tiré d'un nom ([nom, pays, lat, lon]) : même clé que la ville GPS du même nom (une seule entrée « Aix-en-Provence »
+// dans le filtre des lieux), sinon une clé à lui (une région, un pays).
+const memoLieux = new Map();
+function lieuDuNom(l) {
+  const k = l.join("|") + (lieuxCharges() ? "|villes" : "");   // refait une fois la liste des villes chargée
+  if (!memoLieux.has(k)) {
+    const g = lieuDe(l[2], l[3]);
+    const pareil = g && g.km < 15 && g.nom.localeCompare(l[0], "fr", { sensitivity: "base" }) === 0;
+    memoLieux.set(k, pareil ? { ...g, km: 0, approx: true } : { cle: `${l[1]}|nom|${l[0]}`, nom: l[0], pays: l[1], km: 0, approx: true });
+  }
+  return memoLieux.get(k);
+}
+
 export function deriver() {
   if (derive && derive.photos === etat.photos && derive.lieuxCharges === lieuxCharges()) return derive;
   const R = etat.reglages;
@@ -73,7 +86,8 @@ export function deriver() {
     const ev = eventDe(origine, niveau2);
     const wa = reWa.test(p.nom) || cl.includes("whatsapp");
     // lieu : localité la plus proche des coordonnées GPS (liste GeoNames, hors ligne)
-    const L = lieuDe(p.lat, p.lon);
+    // sans GPS : lieu d'après le nom du dossier ou du fichier (2026-12-02), signalé « approx »
+    const L = lieuDe(p.lat, p.lon) || (p.lieuNom ? lieuDuNom(p.lieuNom) : null);
     const lieu = L ? "v:" + L.cle : "";
     if (L && !p.q) {
       const E = lieux.get(lieu) || { nom: L.nom, pays: L.pays, n: 0 };
