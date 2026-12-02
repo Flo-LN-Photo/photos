@@ -78,6 +78,7 @@ export const ouverte = () => !!etatFiche || !!etatGroupes || !!etatVerif;
 export function fermer() { etatFiche = null; etatGroupes = null; etatVerif = null; }
 
 function afficher() {
+  observateur.disconnect();   // vignettes de l'affichage précédent plus observées (audit P1 du 2026-12-02)
   const f = etatFiche, zone = $("#vue-personnes");
   const nAuto = f.liste.filter((x) => x.auto).length, nMain = f.liste.length - nAuto;
   const montres = f.liste.slice(0, f.montres);
@@ -243,6 +244,7 @@ function groupesActuels() {
     .filter((x) => x.visages.length >= 2);
 }
 function afficherGroupes() {
+  observateur.disconnect();   // vignettes de l'affichage précédent plus observées (audit P1 du 2026-12-02)
   if (!etatGroupes?.donnees) return;   // pas encore lus : « Lecture des groupes… » reste affiché
   const G = etatGroupes, zone = $("#vue-personnes");
   const liste = groupesActuels();
@@ -264,6 +266,7 @@ function afficherGroupes() {
     })));
 }
 function afficherGroupe(x) {
+  observateur.disconnect();   // vignettes de l'affichage précédent plus observées (audit P1 du 2026-12-02)
   const G = etatGroupes, zone = $("#vue-personnes");
   const restants = () => x.visages.filter((y, i) => !G.intrus.has(i));
   const champ = el("input", { type: "text", list: "groupe-noms", placeholder: "Qui est-ce ?", "aria-label": "Nom pour tout le groupe", enterkeyhint: "done" });
@@ -352,6 +355,7 @@ function aVerifier() {
 }
 const prenom = (n) => String(n || "").split(" ")[0];
 function afficherVerif() {
+  observateur.disconnect();   // vignettes de l'affichage précédent plus observées (audit P1 du 2026-12-02)
   // liste pas encore lue (rafraîchissement venu du fond pendant la lecture) : « Lecture de la liste… » reste affiché
   if (!etatVerif?.donnees) return;
   const zone = $("#vue-personnes"), liste = aVerifier();

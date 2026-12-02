@@ -144,11 +144,12 @@ export async function ecrireFichierAppli(chemin, contenu, eTag, { creation = fal
 // ou « /me/drive/special/approot:/<chemin>: ». source : Blob, ou { taille, lire(debut, fin) -> Promise<Uint8Array|Blob> }.
 // Morceaux de 10 Mo (multiple de 320 Kio, exigé par OneDrive). progres(envoyes, total).
 const MORCEAU = 320 * 1024 * 32;
-export async function envoyerParSession(adresse, source, { comportement = "rename", eTag = null, progres = null, signal = null } = {}) {
+export async function envoyerParSession(adresse, source, { comportement = "rename", eTag = null, progres = null, signal = null, fileSystemInfo = null } = {}) {
   const taille = source instanceof Blob ? source.size : source.taille;
   const lire = source instanceof Blob ? (a, b) => Promise.resolve(source.slice(a, b)) : source.lire;
+  // fileSystemInfo : date de modification d'origine gardée (photo tournée : elle ne remonte pas en tête, audit R6)
   const s = await graph(`${adresse}/createUploadSession`, { method: "POST", rejouable: false,
-    body: { item: { "@microsoft.graph.conflictBehavior": comportement } }, headers: eTag ? { "If-Match": eTag } : {} });
+    body: { item: { "@microsoft.graph.conflictBehavior": comportement, ...(fileSystemInfo ? { fileSystemInfo } : {}) } }, headers: eTag ? { "If-Match": eTag } : {} });
   const url = s.uploadUrl;
   if (!/^https:\/\/[^/]+\.(onedrive\.com|1drv\.com|microsoftpersonalcontent\.com|sharepoint\.com|live\.com)\//.test(url || "")) throw new Error("Adresse d'envoi inattendue.");
   try {

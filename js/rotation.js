@@ -14,7 +14,12 @@ export function orientationTournee(o, k) {
   for (let i = 0; i < ((k % 4) + 4) % 4; i++) v = UN_QUART[v];
   return v;
 }
-const estExif = (u, i) => u[i] === 0x45 && u[i + 1] === 0x78 && u[i + 2] === 0x69 && u[i + 3] === 0x66 && u[i + 4] === 0 && u[i + 5] === 0;
+// nombre de quarts de tour pour passer de l'orientation a à l'orientation b (null si impossible : miroir différent)
+export function quartsEntre(a, b) {
+  for (let k = 0; k < 4; k++) if (orientationTournee(a, k) === b) return k;
+  return null;
+}
+const estExif =(u, i) => u[i] === 0x45 && u[i + 1] === 0x78 && u[i + 2] === 0x69 && u[i + 3] === 0x66 && u[i + 4] === 0 && u[i + 5] === 0;
 
 // Rend { octets, ancienne, nouvelle } ou null (pas un JPEG, ou EXIF sans étiquette Orientation : non géré ici).
 export function tournerJpeg(octets, k) {
@@ -60,9 +65,15 @@ export function tournerJpeg(octets, k) {
 }
 
 // --------------------------------------------------------------- enregistrement dans OneDrive
-// Rend la nouvelle orientation ; lève une erreur lisible si la photo ne peut pas être tournée ici.
+// Orientation EXIF lue dans le début d'un JPEG (null si illisible ; 1 si le fichier n'a pas d'EXIF).
+export function orientationDe(octets) {
+  const r = tournerJpeg(octets, 0);
+  return r ? r.ancienne : null;
+}
+
+// Rend { octets, ancienne, nouvelle } ; lève une erreur lisible si la photo ne peut pas être tournée ici.
 export async function enregistrer(id, k) {
-  const it = await graph(`/me/drive/items/${id}?select=id,name,eTag,file,@microsoft.graph.downloadUrl`);
+  const it = await graph(`/me/drive/items/${id}?select=id,name,eTag,file,fileSystemInfo,@microsoft.graph.downloadUrl`);
   const ext = (it.name.split(".").pop() || "").toLowerCase();
   if (!/^(jpe?g)$/.test(ext) && it.file?.mimeType !== "image/jpeg") {
     throw Object.assign(new Error("Seules les photos JPEG peuvent être tournées depuis l'application pour l'instant."), { type: "format" });
@@ -71,7 +82,23 @@ export async function enregistrer(id, k) {
   if (!r.ok) throw new Error(`téléchargement de la photo : ${r.status}`);
   const res = tournerJpeg(await r.arrayBuffer(), k);
   if (!res) throw Object.assign(new Error("Cette photo ne peut pas être tournée depuis l'application (étiquette d'orientation absente)."), { type: "format" });
-  // remplacement du contenu, seulement si la photo n'a pas changé entre-temps (eTag)
-  await envoyerParSession(`/me/drive/items/${id}`, new Blob([res.octets], { type: "image/jpeg" }), { comportement: "replace", eTag: it.eTag });
+  // remplacement du contenu, seulement si la photo n'a pas changé entre-temps (eTag) ; date de modification gardée
+  const fsi = it.fileSystemInfo?.lastModifiedDateTime ? { lastModifiedDateTime: it.fileSystemInfo.lastModifiedDateTime } : null;
+  try {
+    await envoyerParSession(`/me/drive/items/${id}`, new Blob([res.octets], { type: "image/jpeg" }), { comportement: "replace", eTag: it.eTag, fileSystemInfo: fsi });
+  } catch (e) {
+    // réponse perdue en fin d'envoi (4G, audit R4) : si la photo a changé et porte la nouvelle orientation, c'est fait
+    if (await dejaTournee(id, it.eTag, res.nouvelle)) return res;
+    throw e;
+  }
   return res;
+}
+async function dejaTournee(id, eTagAvant, attendue) {
+  try {
+    const it = await graph(`/me/drive/items/${id}?select=id,eTag,@microsoft.graph.downloadUrl`);
+    if (it.eTag === eTagAvant) return false;
+    const r = await fetch(it["@microsoft.graph.downloadUrl"], { headers: { Range: "bytes=0-131071" }, signal: AbortSignal.timeout(60000) });
+    if (!r.ok) return false;
+    return orientationDe(await r.arrayBuffer()) === attendue;
+  } catch { return false; }
 }

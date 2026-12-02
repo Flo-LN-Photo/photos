@@ -11,15 +11,21 @@ const urls = new Map();          // "taille|id" -> adresse
 // cache du navigateur (OneDrive la déclare valable 30 jours) : la grille s'affiche presque tout de suite. Une adresse
 // périmée est repérée au chargement de l'image (vignetteDe dans app.js, préchargement) et redemandée. Les 4 000 plus
 // récentes, 7 jours au plus ; effacées avec le reste à la déconnexion.
+// Chaque adresse est datée du moment où OneDrive l'a donnée (audit S3 du 2026-12-02 : la date unique, réécrite à chaque
+// sauvegarde, rendait la limite de 7 jours sans effet).
 const GARDER = 4000, DUREE_GARDE = 7 * 86400e3;
+const dates = new Map();         // "taille|id" -> date de l'adresse
 let disqueLu = false, aSauver = false;
 const disque = cache.lire("vignettes").then((d) => {
-  if (d && Date.now() - d.t < DUREE_GARDE) for (const [k, u] of d.urls || []) if (!urls.has(k)) urls.set(k, u);
+  if (!d) return;
+  for (const [k, u, t = d.t] of d.urls || []) {
+    if (Date.now() - t < DUREE_GARDE && !urls.has(k)) { urls.set(k, u); dates.set(k, t); }
+  }
 }).catch(() => {}).finally(() => { disqueLu = true; });
 setInterval(() => {
   if (!aSauver) return;
   aSauver = false;
-  const l = [...urls].filter(([k, u]) => u && GRILLE.test(k)).slice(-GARDER);
+  const l = [...urls].filter(([k, u]) => u && GRILLE.test(k)).slice(-GARDER).map(([k, u]) => [k, u, dates.get(k) || Date.now()]);
   cache.ecrire("vignettes", { t: Date.now(), urls: l }).catch(() => {});
 }, 20000);
 const attente = new Map();       // "taille|id" -> [rappels]
@@ -79,7 +85,7 @@ function pomper() {
 // "" n'est plus gardé (2026-11-30) : une photo qui vient d'arriver n'a pas encore d'aperçu chez OneDrive ; il faut le
 // redemander un peu plus tard (la grille réessaie, voir vignetteDe dans app.js).
 function fournir(cle, url) {
-  if (url) { urls.set(cle, url); aSauver = true; }
+  if (url) { urls.set(cle, url); dates.set(cle, Date.now()); aSauver = true; }
   const cb = attente.get(cle);
   attente.delete(cle);
   cb?.forEach((f) => f(url));
@@ -115,7 +121,14 @@ export function adresses(ids, taille = "c1600x1600") {
 // Adresse en échec : oubliée, la prochaine demande en obtient une nouvelle (2026-11-30).
 export function oublier(id, taille) {
   urls.delete(cleDe(id, taille));
+  dates.delete(cleDe(id, taille));
   if (taille) grandes.delete(id + "|" + taille);
+  aSauver = true;
+}
+// Photo modifiée (tournée sur un autre appareil…) : toutes ses adresses, toutes tailles (audit S3 du 2026-12-02)
+export function oublierPhoto(id) {
+  for (const k of [...urls.keys()]) if (k.endsWith("|" + id)) { urls.delete(k); dates.delete(k); }
+  for (const k of [...grandes.keys()]) if (k.startsWith(id + "|")) grandes.delete(k);
   aSauver = true;
 }
 // Images de la grille déjà chargées sans erreur (préchargement ou affichage) : affichables d'emblée.
@@ -230,7 +243,7 @@ async function ouvrier() {
         const t = cles[k].split("|")[0], id = cles[k].slice(t.length + 1);
         const u = r ? r.value?.[0]?.[t]?.url || "" : null;
         if (u === null) { fondVus.delete(id); return; }   // échec : retentée plus tard
-        if (u && !urls.has(cles[k])) { urls.set(cles[k], u); aSauver = true; }
+        if (u && !urls.has(cles[k])) { urls.set(cles[k], u); dates.set(cles[k], Date.now()); aSauver = true; }
         if (u) adresses.push([id, urls.get(cles[k])]);
       });
       for (let i = 0; i < adresses.length; i += IMAGES_A_LA_FOIS) await Promise.all(adresses.slice(i, i + IMAGES_A_LA_FOIS).map(chargerImage));

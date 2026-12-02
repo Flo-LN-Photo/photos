@@ -16,14 +16,22 @@ import { noter } from "./activite.js";
 import { cleDe } from "./ecran-nommer.js";
 
 let message = () => {}, confirmer = async () => false, ouvrirPhotos = () => {}, apres = () => {}, synchroniser = () => {}, messageErreur = (e) => String(e);
-export function installer(o) { ({ message, confirmer, ouvrirPhotos, apres, synchroniser, messageErreur } = o); }
+let journauxPrets = () => true;
+export function installer(o) { ({ message, confirmer, ouvrirPhotos, apres, synchroniser, messageErreur } = o); if (o.journauxPrets) journauxPrets = o.journauxPrets; }
 
-let donnees = null, lu = false;
+let donnees = null, lu = false, enCours = 0;
 const inverses = new Set(), faits = new Set(), mises = new Set();   // clés inversées, traitées ; ids mis de côté (séance)
 const nf = new Intl.NumberFormat("fr-FR");
+export const occupe = () => enCours > 0;   // déplacements en cours : pas de mise à jour de l'application (audit S1)
 
 export async function afficher() {
   const zone = $("#vue-doublons");
+  // décisions des journaux pas encore lues : paires déjà refusées et noms donnés manquants (audit D7)
+  if (!journauxPrets()) {
+    zone.replaceChildren(el("p", { class: "petit marge" }, "Lecture des décisions déjà prises…"));
+    setTimeout(() => { if (!zone.hidden && zone.isConnected) afficher(); }, 1500);
+    return;
+  }
   if (!lu) {
     zone.replaceChildren(el("p", { class: "petit marge" }, "Lecture de la liste des doublons…"));
     try { donnees = (await lireJsonAppli("doublons/doublons.json.gz", { gz: true })).donnees; lu = true; }
@@ -50,6 +58,7 @@ const roles = (x) => (inverses.has(x.cle) ? [x.ecarter, x.garder] : [x.garder, x
 
 function carteCopie(q, garder, toutes) {
   const img = el("img", { alt: "", loading: "lazy", referrerpolicy: "no-referrer" });
+  // adresses demandées d'un coup par rendre() (mini.adresses) : ici, seulement reprises
   mini.adresse(q.id, "c800x800").then((u) => { if (u) img.src = u; }).catch(() => {});
   const p = etat.parId.get(q.id);
   return el("div", { class: "doublon-copie" + (garder ? " garder" : " ecarter") },
@@ -65,6 +74,7 @@ function rendre() {
   const date = (donnees?.cree || "").slice(0, 10).split("-").reverse().join("/");
   const toutes = [];
   for (const x of liste.slice(0, 100)) for (const q of roles(x)) { const p = etat.parId.get(q.id); if (p && !toutes.includes(p)) toutes.push(p); }
+  mini.adresses(toutes.map((p) => p.id), "c800x800");   // une demande groupée (lots de 20) au lieu de 200 (audit D6)
   zone.replaceChildren(
     el("h2", { class: "marge" }, "Doublons à vérifier"),
     el("p", { class: "petit marge" }, liste.length
@@ -95,7 +105,9 @@ function reporterNoms(source, cible) {
   const vs = etat.visages.get(source.c) || [], vc = etat.visages.get(cible.c) || [];
   let n = 0;
   for (const v of vs) {
-    if (!v.nom || v.nom.startsWith("__")) continue;
+    // seulement les noms donnés à la main : un nom trouvé par la reconnaissance deviendrait sinon un « nom donné »,
+    // donc un exemple pour la reconnaissance (audit D1)
+    if (!v.nom || v.nom.startsWith("__") || !v.manuel) continue;
     const t = vc.find((w) => iou(w.b, v.b) > 0.5);
     if (t && t.nom === v.nom) continue;
     if (t && t.nom && !t.nom.startsWith("__")) continue;   // la copie gardée a déjà un autre nom donné : on n'y touche pas
@@ -105,17 +117,21 @@ function reporterNoms(source, cible) {
   }
   return n;
 }
+// Dossier « Images/_Quarantaine doublons/<même chemin> », créé au besoin. Audit D3, D4 : descente dossier par dossier
+// (noms encodés un par un : « # » ou « ? » dans un nom) ; dossier d'origine inconnu ou hors d'Images : refusé.
 async function dossierQuarantaine(chemin) {
-  const cible = chemin.replace(/^Images(?=\/|$)/, "Images/_Quarantaine doublons");
-  const parties = cible.split("/");
+  if (!/^Images(\/|$)/.test(chemin || "") || chemin.includes("_Quarantaine doublons")) throw new Error("dossier d'origine inconnu");
+  const parties = ["_Quarantaine doublons", ...chemin.split("/").slice(1).filter(Boolean)];
   let parent = await graph("/me/drive/root:/Images?select=id");
-  for (let i = 1; i < parties.length; i++) {
-    const chemin = parties.slice(0, i + 1).join("/");
-    try { parent = await graph(`/me/drive/root:/${encodeURI(chemin)}?select=id`); }
-    catch (e) {
+  for (const nom of parties) {
+    try {
+      const f = await graph(`/me/drive/items/${parent.id}:/${encodeURIComponent(nom)}?select=id,folder`);
+      if (!f.folder) throw new Error(`« ${nom} » n'est pas un dossier`);
+      parent = f;
+    } catch (e) {
       if (e.status !== 404) throw e;
       parent = await graph(`/me/drive/items/${parent.id}/children`, { method: "POST", rejouable: false,
-        body: { name: parties[i], folder: {}, "@microsoft.graph.conflictBehavior": "fail" } });
+        body: { name: nom, folder: {}, "@microsoft.graph.conflictBehavior": "fail" } });
     }
   }
   return parent.id;
@@ -124,10 +140,12 @@ async function deplacer(x, silencieux = false) {
   const [g, e] = roles(x);
   const pg = etat.parId.get(g.id), pe = etat.parId.get(e.id);
   if (!pg || !pe || pg.q || mises.has(g.id)) return false;   // jamais toutes les copies d'une image
+  if (pe.q || mises.has(pe.id)) return false;                // déjà mise de côté (copie écartée dans deux paires, audit D2)
   const origine = pe.dos, chemin = cheminDossier(pe.dos);
-  const reportes = reporterNoms(pe, pg);
   const dest = await dossierQuarantaine(chemin);
-  await graph(`/me/drive/items/${pe.id}`, { method: "PATCH", body: { parentReference: { id: dest } } });
+  // nom déjà pris dans la quarantaine : OneDrive renomme (audit D5) ; les noms ne sont reportés qu'après le déplacement
+  await graph(`/me/drive/items/${pe.id}?@microsoft.graph.conflictBehavior=rename`, { method: "PATCH", body: { parentReference: { id: dest } } });
+  const reportes = reporterNoms(pe, pg);
   J.decider("dup:" + x.cle, "ecarte");
   faits.add(x.cle); mises.add(pe.id);
   pe.q = true;
@@ -139,6 +157,7 @@ async function deplacer(x, silencieux = false) {
   return true;
 }
 async function remettre(x, pe, origine) {
+  enCours++;
   try {
     await graph(`/me/drive/items/${pe.id}`, { method: "PATCH", body: { parentReference: { id: origine } } });
     J.decider("dup:" + x.cle, null);
@@ -146,10 +165,13 @@ async function remettre(x, pe, origine) {
     noter("doublon", `Doublon remis dans son dossier : ${pe.nom}`, { photos: [pe.id] });
     finir();
   } catch (err) { message("Impossible de remettre la photo : " + messageErreur(err) + "."); }
+  finally { enCours--; }
 }
 function finir() { J.enregistrer().catch((e) => console.warn("journal", e)); apres(); synchroniser(); rendre(); }
 async function mettreDeCote(x) {
+  enCours++;
   try { await deplacer(x); } catch (e) { message("Doublon non déplacé : " + messageErreur(e) + "."); }
+  finally { enCours--; }
   finir();
 }
 function garderLesDeux(x) {
@@ -162,10 +184,15 @@ async function toutMettreDeCote(liste) {
   if (!(await confirmer({ titre: `Mettre de côté ${nf.format(liste.length)} doublons ?`, bouton: "Mettre de côté", danger: false,
     texte: "Chaque copie écartée va dans « _Quarantaine doublons » (rien n'est supprimé) ; les noms donnés sur elle passent sur la copie gardée." }))) return;
   let n = 0, echecs = 0;
-  for (const x of liste) {
-    try { if (await deplacer(x, true)) n++; } catch (e) { console.warn("doublon", e); echecs++; }
-    if ((n + echecs) % 10 === 0) message(`Mise de côté… ${n} sur ${liste.length}`, null, null, 4000);
-  }
+  enCours++;
+  try {
+    for (const x of liste) {
+      try { if (await deplacer(x, true)) n++; } catch (e) { console.warn("doublon", e); echecs++; }
+      if ((n + echecs) % 10 === 0) message(`Mise de côté… ${n} sur ${liste.length}`, null, null, 4000);
+      // journal écrit en cours de route (toutes les 20) : rien de perdu si l'application est fermée au milieu
+      if (n && n % 20 === 0) J.enregistrer().catch((e) => console.warn("journal", e));
+    }
+  } finally { enCours--; }
   message(`${nf.format(n)} doublon${n > 1 ? "s" : ""} mis de côté${echecs ? `, ${echecs} en échec (connexion ?)` : ""}.`, null, null, 8000);
   finir();
 }

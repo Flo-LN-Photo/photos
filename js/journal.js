@@ -83,8 +83,10 @@ function fusionner() {
 
 export const dejaAnalysee = (id) => !!fusion.photos[id];
 
+// r : quarts de tour en vigueur quand l'aperçu a été analysé (audit R2 du 2026-12-02 : on ne se fie plus aux horloges
+// pour savoir si les cadres ont été trouvés avant ou après une rotation)
 export function ajouterAnalyse(id, visages) {
-  mien.photos[id] = { date: new Date().toISOString(), v: 2, visages };
+  mien.photos[id] = { date: new Date().toISOString(), v: 2, r: rotationDe(id), visages };
   if (!fusion.photos[id]) fusion.photos[id] = mien.photos[id];
   modifie = true;
 }
@@ -96,17 +98,20 @@ export function ajouterAnalyse(id, visages) {
 const brouillons = new Map();
 export function preparerAjout(photo, b) {
   const cle = `aj:${photo}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-  brouillons.set(cle, b.map((x) => Math.round(x * 10000) / 10000));
+  brouillons.set(cle, { b: b.map((x) => Math.round(x * 10000) / 10000), r: rotationDe(photo) });
   return cle;
 }
 
 // nom : un nom, "__inconnu__", "__ignore__", ou null pour annuler une décision.
 export function decider(cle, nom) {
   const a = cle.includes("#") ? fusion.photos[cle.split("#")[0]]?.date : undefined;   // analyse visée (voir fusionner)
-  const b = fusion.decisions[cle]?.b || brouillons.get(cle);   // cadre d'un visage ajouté : toujours gardé
-  const e = fusion.decisions[cle]?.e;                           // et son empreinte, si elle est déjà calculée
+  const ancien = fusion.decisions[cle], brouillon = brouillons.get(cle);
+  const b = ancien?.b || brouillon?.b;                          // cadre d'un visage ajouté : toujours gardé
+  const r = ancien?.b ? ancien.r : brouillon?.r;                // avec la rotation en vigueur quand il a été tracé
+  const e = ancien?.e;                                          // et son empreinte, si elle est déjà calculée
   brouillons.delete(cle);
-  mien.decisions[cle] = { nom, date: new Date().toISOString(), ...(a ? { a } : {}), ...(b ? { b } : {}), ...(e !== undefined ? { e } : {}) };
+  mien.decisions[cle] = { nom, date: new Date().toISOString(), ...(a ? { a } : {}), ...(b ? { b } : {}),
+    ...(r !== undefined ? { r } : {}), ...(e !== undefined ? { e } : {}) };
   fusion.decisions[cle] = mien.decisions[cle];
   modifie = true;
 }
@@ -125,7 +130,8 @@ export function retablir(cle, ancienne) {
 // dans « À confirmer ») en relance une autre aussitôt après ; un échec garde le changement à écrire (« modifie »).
 // Le journal n'étant pas gardé sur l'appareil, il est aussi écrit quand l'application passe en arrière-plan.
 let enregistrement = null, modifie = false, arrete = false;
-export const aEnregistrer = () => modifie;
+export const aEnregistrer = () => modifie && !arrete;
+export const enCours = () => !!enregistrement;
 export function arreter() { arrete = true; }   // déconnexion : plus aucune écriture
 
 // Empreintes des visages (audit I10, 2026-11-29) : 512 nombres par visage (≈ 1,4 Ko), qui faisaient l'essentiel du
@@ -251,12 +257,15 @@ let catalogueModifie = false;   // des visages du catalogue portent un nom venu 
 // le sens des aiguilles d'une montre depuis l'orientation d'origine, date }. Les cadres des visages repérés AVANT la
 // rotation (catalogue, analyses et cadres tracés plus anciens) sont tournés d'autant ; ceux repérés après (analyse
 // faite sur l'aperçu déjà tourné) ne bougent pas. Le cadre d'origine est gardé (b0) : appliquer() peut être rappelé.
-export function deciderRotation(id, k) {
-  mien.decisions["rot:" + id] = { k: ((k % 4) + 4) % 4, date: new Date().toISOString() };
+// o0 : orientation EXIF d'origine du fichier (audit R1 du 2026-12-02) ; k est alors calculé d'après le fichier lui-même
+// (orientation d'origine → orientation écrite), pas d'après l'état connu de l'appareil, qui peut être en retard.
+export function deciderRotation(id, k, o0) {
+  mien.decisions["rot:" + id] = { k: ((k % 4) + 4) % 4, date: new Date().toISOString(), ...(o0 ? { o0 } : {}) };
   fusion.decisions["rot:" + id] = mien.decisions["rot:" + id];
   modifie = true;
 }
 export const rotationDe = (id) => fusion.decisions["rot:" + id]?.k || 0;
+export const orientationOrigine = (id) => fusion.decisions["rot:" + id]?.o0;
 // décisions d'un genre (« dup: » pour les doublons…), annulées exclues
 export const decisionsDe = (prefixe) => Object.fromEntries(Object.entries(fusion.decisions).filter(([k, d]) => k.startsWith(prefixe) && d.nom != null));
 function appliquerRotations() {
@@ -265,10 +274,15 @@ function appliquerRotations() {
     const id = cle.slice(4), p = etat.parId.get(id);
     if (!p) continue;
     for (const v of etat.visages.get(p.c) || []) {
-      const repere = v.ajout ? fusion.decisions[v.id]?.date : v.nouveau ? fusion.photos[id]?.date : null;
-      const apres = repere && repere > d.date;   // repéré sur la photo déjà tournée
       if (!v.b0) v.b0 = v.b;
-      v.b = apres || !d.k ? v.b0 : cadreTourne(v.b0, d.k);
+      // r : rotation en vigueur quand le cadre a été repéré (analyses et cadres tracés depuis le 2026-12-02 ; catalogue : 0)
+      const source = v.ajout ? fusion.decisions[v.id] : v.nouveau ? fusion.photos[id] : null;
+      let tours;
+      if (!source) tours = d.k;
+      else if (typeof source.r === "number") tours = d.k - source.r;
+      else tours = source.date > d.date ? 0 : d.k;   // entrées plus anciennes : d'après les dates
+      tours = ((tours % 4) + 4) % 4;
+      v.b = tours ? cadreTourne(v.b0, tours) : v.b0;
     }
   }
 }
@@ -329,7 +343,12 @@ export function empreinteRecente(photo, n, emp) {
   const l = emp?.get(photo);
   return a.visages[n].e || (l && l.length === a.visages.length ? l[n] : null);
 }
-export const ajoutsSansEmpreinte =() => exemples().ajouts.filter((x) => x.e === undefined);
+// cadre remis dans le sens actuel de la photo (aperçu lu pour l'empreinte), s'il a été tracé avant une rotation
+export const ajoutsSansEmpreinte = () => exemples().ajouts.filter((x) => x.e === undefined).map((x) => {
+  const r = fusion.decisions[x.cle]?.r;
+  const tours = typeof r === "number" ? (((rotationDe(x.photo) - r) % 4) + 4) % 4 : 0;
+  return tours ? { ...x, b: cadreTourne(x.b, tours) } : x;
+});
 // empreinte calculée pour un visage ajouté (null : rien de lisible) ; date à peine plus récente pour que les autres
 // appareils la reprennent, sans passer devant une vraie décision prise ensuite
 export function completerEmpreinte(cle, e) {

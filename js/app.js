@@ -106,16 +106,42 @@ function surveillerMisesAJour() {
   }).catch(() => {});
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") { rechercher(); return; }
-    const occupeMaj = $("#nommer").open || modeSelection || envoi.ouvert() || envoi.lotOuvert() || !$("#coupe").hidden;
-    if (regSW?.waiting && navigator.serviceWorker.controller && !occupeMaj) activerMiseAJour();
+    validerTour();   // rotation affichée mais pas encore enregistrée : enregistrée avant de partir (audit S1)
+    if (regSW?.waiting && navigator.serviceWorker.controller && !occupeMaj()) activerMiseAJour();
+    else if (rechargeAttendue && !occupeMaj()) recharger();
   });
-  setInterval(() => { if (document.visibilityState === "visible") rechercher(); }, 30 * 60000);
-  let recharge = false;
+  setInterval(() => {
+    if (document.visibilityState === "visible") rechercher();
+  }, 30 * 60000);
+  // nouvelle version activée par un autre onglet : rechargée seulement quand rien n'est en cours (audit S1)
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (avaitControleur && !recharge) { recharge = true; location.reload(); }
+    if (!avaitControleur) return;
+    if (occupeMaj()) { rechargeAttendue = true; attendreLibre(); } else recharger();
   });
 }
-function activerMiseAJour() { regSW?.waiting?.postMessage({ type: "activer" }); }
+let recharge = false, rechargeAttendue = false, attenteLibre = null;
+function recharger() { if (!recharge) { recharge = true; location.reload(); } }
+function attendreLibre() {
+  if (attenteLibre) return;
+  attenteLibre = setInterval(() => {
+    if (!occupeMaj() && document.visibilityState === "hidden") { clearInterval(attenteLibre); attenteLibre = null; recharger(); }
+  }, 5000);
+}
+// Écritures ou saisies en cours : la page n'est jamais rechargée pour une mise à jour pendant ce temps (audit S1 du
+// 2026-12-02 : une rotation, une mise de côté de doublons ou l'écriture du journal auraient été coupées).
+function occupeMaj() {
+  return $("#nommer").open || modeSelection || envoi.ouvert() || envoi.lotOuvert() || !$("#coupe").hidden
+    || !!tourEnAttente || rotationsEnCours.size > 0 || J.aEnregistrer() || J.enCours() || doublons.occupe() || operationEnCours;
+}
+function activerMiseAJour(essai = 0) {
+  // journal à écrire : écrit d'abord, la mise à jour suit (la page rechargée l'aurait coupé) ; s'il ne peut pas être
+  // écrit (hors ligne), la mise à jour attend une prochaine fois
+  if (J.aEnregistrer() || J.enCours()) {
+    if (essai < 3) J.enregistrer().catch(() => {}).finally(() => setTimeout(() => activerMiseAJour(essai + 1), 500));
+    return;
+  }
+  regSW?.waiting?.postMessage({ type: "activer" });
+}
 // Hors ligne : on le dit (l'application continue avec sa copie locale) ; au retour du réseau, synchronisation.
 window.addEventListener("offline", () => { if (!$("#appli").hidden) message("Hors ligne : les photos déjà chargées restent visibles, les nouvelles attendront le réseau."); });
 // retour du réseau : synchronisation, idées et changements d'albums restés sur l'appareil (audit I7, M2)
@@ -392,7 +418,7 @@ idees.installer({ message, messageErreur, retour });
 albums.installer({ message, messageErreur, confirmer, retour, ouvrirDans, estOuvert: () => ongletCourant === "albums" });
 albums.avantActionLongue(sessionAvantAction);
 // Papiers et Musique (2026-11-29). estOuvert peut être appelé avant la déclaration de ongletCourant (plus bas) : protégé.
-doublons.installer({ message, messageErreur, confirmer,
+doublons.installer({ message, messageErreur, confirmer, journauxPrets: () => journauxLus,
   ouvrirPhotos: (photos, i) => { vliste = photos; visSource = "doublons"; ouvrir(i, 0, true); },
   apres: () => { J.appliquer(); donneesChangees(); rafraichirFond(); },
   synchroniser: () => synchroniserDiscret() });
@@ -456,7 +482,8 @@ async function uneSynchro(signaler) {
   await verification;   // jamais pendant le remplacement de la base (la synchronisation travaille sur la copie en cours)
   try {
     const n = await synchroniser();
-    const nouvelles = derniereSynchroInfo().nouvelles;
+    const { nouvelles, modifiees = [] } = derniereSynchroInfo();
+    for (const id of modifiees) mini.oublierPhoto(id);   // photo tournée ou retouchée ailleurs : nouveaux aperçus (audit S3)
     if (n) {
       donneesChangees(); rafraichirFond(); analyseFond();
       noter("synchronisation", `${nf.format(n)} changement${n > 1 ? "s" : ""} reçu${n > 1 ? "s" : ""} de OneDrive` + (nouvelles ? ` (${nf.format(nouvelles)} nouvelle${nouvelles > 1 ? "s" : ""} photo${nouvelles > 1 ? "s" : ""} ou vidéo${nouvelles > 1 ? "s" : ""})` : ""));
@@ -1686,6 +1713,7 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   if (!pr) { message("Cette photo n'est plus dans OneDrive."); return; }
   if (photoModifiee && photoModifiee !== p.id) proposerSoiree();   // on quitte une photo où des visages ont été nommés
   if (tourEnAttente && tourEnAttente.p.id !== p.id) validerTour();   // photo tournée qu'on quitte : rotation enregistrée
+  if (!tourEnAttente) montrerTour(0);   // rotation affichée d'une autre photo (voir toursRecents)
   $("#btn-tourner-vis").hidden = p.ty !== "i";
   courant = i;
   courantId = p.id;
@@ -1914,7 +1942,15 @@ function placerCadres() {
   const img = $("#vis-img"), o = $("#vis-visages");
   Object.assign(o.style, { left: img.offsetLeft + "px", top: img.offsetTop + "px", width: img.offsetWidth + "px", height: img.offsetHeight + "px" });
 }
-$("#vis-img").addEventListener("load", placerCadres);
+$("#vis-img").addEventListener("load", () => {
+  // photo tournée il y a peu : tant que l'aperçu reçu a encore l'ancienne forme, la rotation reste affichée (audit R5)
+  const t = courantId && toursRecents.get(courantId), img = $("#vis-img");
+  if (t && !(tourEnAttente && tourEnAttente.p.id === courantId)) {
+    const paysage = img.naturalWidth > img.naturalHeight;
+    montrerTour(t.k % 2 && paysage === t.paysage ? t.k : 0);
+  }
+  placerCadres();
+});
 // grande image en échec chez OneDrive (2026-11-30) : une nouvelle adresse, une fois par photo
 let reessaiGrande = null;
 $("#vis-img").addEventListener("error", async () => {
@@ -2016,6 +2052,12 @@ const CONSIGNE_TRACE = "Glissez sur la photo pour encadrer le visage.";
 function modeAjout(oui, discret = false) {
   const o = $("#vis-visages");
   if (o.classList.contains("dessin") === oui) return;
+  // pas de cadre tracé sur une photo tournée à l'écran mais pas encore enregistrée ou refaite par OneDrive (audit R3) :
+  // le cadre et l'empreinte du visage seraient pris dans le mauvais sens
+  if (oui && (o.style.rotate || (courantId && rotationsEnCours.has(courantId)))) {
+    message("Photo tournée : passez à une autre photo puis revenez-y pour encadrer un visage (la rotation s'enregistre d'abord).", null, null, 5000);
+    return;
+  }
   o.classList.toggle("dessin", oui);
   $("#btn-ajout-visage").classList.toggle("actif", oui);
   if (oui) message(CONSIGNE_TRACE, "Annuler", () => modeAjout(false), 15000);
@@ -2089,6 +2131,10 @@ document.addEventListener("keydown", (e) => {
 // ↻ tourne la photo d'un quart de tour à l'écran ; la rotation est enregistrée dans la photo (OneDrive) dès qu'on passe
 // à une autre photo ou qu'on ferme la visionneuse (rotation.js). Quatre appuis : retour au départ, rien n'est écrit.
 let tourEnAttente = null;   // { p, k }
+// audit du 2026-12-02 : rotations en cours d'envoi (↻ et ＋ bloqués sur ces photos, mise à jour automatique retenue),
+// et rotations récentes (id → { k, paysage : forme de l'aperçu AVANT }) pour garder l'affichage juste tant que OneDrive
+// n'a pas refait ses aperçus
+const rotationsEnCours = new Set(), toursRecents = new Map();
 function montrerTour(k) {
   const img = $("#vis-img"), o = $("#vis-visages"), zone = $("#vis-cadre");
   let s = 1;
@@ -2098,7 +2144,11 @@ function montrerTour(k) {
 $("#btn-tourner-vis").addEventListener("click", () => {
   const p = courantId && etat.parId.get(courantId);
   if (!p || p.ty !== "i") return;
-  if (!tourEnAttente || tourEnAttente.p.id !== p.id) tourEnAttente = { p, k: 0 };
+  // avant la lecture des journaux, une rotation faite lors d'une séance précédente serait ignorée (audit R1)
+  if (!journauxLus) { message("Un instant : l'application lit encore les rotations déjà faites. Réessayez dans quelques secondes.", null, null, 4000); return; }
+  if (rotationsEnCours.has(p.id)) { message("La rotation de cette photo est en cours d'enregistrement : un instant.", null, null, 3000); return; }
+  if ($("#vis-visages").classList.contains("dessin")) modeAjout(false, true);
+  if (!tourEnAttente || tourEnAttente.p.id !== p.id) tourEnAttente = { p, k: 0, paysage: $("#vis-img").naturalWidth > $("#vis-img").naturalHeight };
   tourEnAttente.k = (tourEnAttente.k + 1) % 4;
   montrerTour(tourEnAttente.k);
   if (!tourEnAttente.k) tourEnAttente = null;
@@ -2109,13 +2159,21 @@ function validerTour() {
   tourEnAttente = null;
   montrerTour(0);
   if (!t || !t.k || !etat.parId.has(t.p.id) || enSuppression.has(t.p.id)) return;
-  enregistrerTour(t.p, t.k);
+  enregistrerTour(t.p, t.k, false, t.paysage);
 }
-async function enregistrerTour(p, k, annulation = false) {
+async function enregistrerTour(p, k, annulation = false, paysageAvant = null) {
+  if (rotationsEnCours.has(p.id)) return;
+  rotationsEnCours.add(p.id);
+  if (paysageAvant !== null && k % 2) toursRecents.set(p.id, { k, paysage: paysageAvant });
   message(annulation ? "Annulation de la rotation…" : "Enregistrement de la rotation dans OneDrive…", null, null, 6000);
   try {
+    // décisions des autres appareils relues juste avant (une rotation faite ailleurs depuis l'ouverture, audit R1)
+    await J.charger({ autresSeulement: true }).catch((e) => console.warn("journaux", e));
     const r = await rot.enregistrer(p.id, k);
-    J.deciderRotation(p.id, J.rotationDe(p.id) + k);
+    // quarts de tour comptés depuis l'orientation d'origine DU FICHIER (o0), pas d'après l'état connu de l'appareil
+    const o0 = J.orientationOrigine(p.id) || rot.orientationTournee(r.ancienne, -J.rotationDe(p.id));
+    const total = rot.quartsEntre(o0, r.nouvelle);
+    J.deciderRotation(p.id, total ?? J.rotationDe(p.id) + k, o0);
     if (k % 2) [p.w, p.h] = [p.h, p.w];
     for (const t of [undefined, "c1600x1600", "c800x800"]) mini.oublier(p.id, t);   // aperçus refaits par OneDrive
     J.appliquer(); donneesChangees(); rafraichirFond();
@@ -2125,7 +2183,12 @@ async function enregistrerTour(p, k, annulation = false) {
     J.enregistrer().catch((e) => console.warn("journal", e));
   } catch (e) {
     console.warn("rotation", e);
+    toursRecents.delete(p.id);
     message(e.type === "format" ? e.message : "Rotation non enregistrée : " + messageErreur(e) + ".", null, null, 10000);
+  } finally {
+    rotationsEnCours.delete(p.id);
+    if (annulation) toursRecents.delete(p.id);
+    setTimeout(() => { if (!rotationsEnCours.has(p.id)) toursRecents.delete(p.id); }, 10 * 60000);
   }
 }
 // balayage sur téléphone

@@ -220,7 +220,11 @@ async function verifier(brut) {
   try { actuelle = (await lireJsonAppli("base/actuelle.json")).donnees; } catch { return false; }
   let change = false;
   if (actuelle.version !== brut.base.version || actuelle.cree !== brut.base.cree) {
-    try { brut = await telechargerBase(actuelle.version); change = true; }
+    try {
+      brut = await telechargerBase(actuelle.version); change = true;
+      // photos mises à la corbeille pendant le téléchargement : elles ne reviennent pas (audit S2 du 2026-12-02)
+      if (supprimeesSeance.size) { brut.supprimes = [...new Set([...brut.supprimes, ...supprimeesSeance])]; await ecrireCopie(brut); }
+    }
     catch (e) { console.warn("nouvelle base indisponible pour le moment, copie locale gardée", e); }
   }
   if (actuelle.documents && brut.docsCree !== actuelle.documents) {
@@ -268,8 +272,10 @@ export async function chargerReglages() {
 // ------------------------------------------------------------------ photos mises à la corbeille depuis l'outil
 // Retirées tout de suite de l'affichage (les autres appareils l'apprendront par le suivi des changements) ;
 // « Annuler » les remet après leur restauration dans OneDrive.
+const supprimeesSeance = new Set();   // mises à la corbeille depuis l'ouverture (voir verifier)
 export async function retirer(ids) {
   const b = etat._brut;
+  for (const id of ids) supprimeesSeance.add(id);
   b.supprimes = [...new Set([...b.supprimes, ...ids])];
   await ecrireCopie(b);
   construire(b);
@@ -277,6 +283,7 @@ export async function retirer(ids) {
 export async function remettre(ids) {
   const b = etat._brut;
   const r = new Set(ids);
+  for (const id of ids) supprimeesSeance.delete(id);
   b.supprimes = b.supprimes.filter((id) => !r.has(id));
   await ecrireCopie(b);
   construire(b);
@@ -293,7 +300,8 @@ export const derniereSynchroInfo = () => bilan;
 export async function synchroniser(progres = () => {}) {
   const brut = etat._brut;
   let url = brut.delta, n = 0, pages = 0, complet = false, nouvelles = 0, dossierChange = false;
-  bilan = { nouvelles: 0 };
+  const modifiees = [];
+  bilan = { nouvelles: 0, modifiees };
   const vus = new Set();
   // photos retirées : un élément qui revient (restauré depuis la corbeille, remis dans Images) en ressort.
   // Les changements décidés ici sont notés à part et appliqués à la fin sur l'état du moment : une suppression ou une
@@ -333,6 +341,7 @@ export async function synchroniser(progres = () => {}) {
         const infosArrivees = connu && !connu.cat && ((it.photo?.takenDateTime && connu.dsrc !== "o") || (it.location && connu.lat == null));
         if (revenu || !connu || infosArrivees || connu.dos !== it.parentReference?.id || connu.nom !== it.name || connu.taille !== it.size) {
           if (!connu && !brut.ajouts[it.id]) nouvelles++;
+          if (connu && connu.taille !== it.size) modifiees.push(it.id);   // contenu changé (photo tournée…) : aperçus à redemander
           brut.ajouts[it.id] = compacter(it);
           n++;
         }
@@ -359,6 +368,6 @@ export async function synchroniser(progres = () => {}) {
   if (change) { await ecrireCopie(brut); nbDossiersMajEcrits = Object.keys(brut.dossiersMaj).length; }
   else await ecrireJeton(brut);
   if (n || complet || supChange || dossierChange) construire(brut);
-  bilan = { nouvelles };
+  bilan = { nouvelles, modifiees };
   return n;
 }
