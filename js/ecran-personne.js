@@ -14,8 +14,8 @@ import { etat } from "./donnees.js";
 import { $, el } from "./outils.js";
 import { noter } from "./activite.js";
 
-let message = () => {}, confirmer = async () => false, apres = () => {}, voirPhotos = () => {}, retourListe = () => {};
-export function installer(o) { ({ message, confirmer, apres, voirPhotos, retourListe } = o); }
+let message = () => {}, confirmer = async () => false, apres = () => {}, voirPhotos = () => {}, retourListe = () => {}, ouvrirPhotos = () => {};
+export function installer(o) { ({ message, confirmer, apres, voirPhotos, retourListe, ouvrirPhotos = () => {} } = o); }
 const PAGE = 120;
 const nf = new Intl.NumberFormat("fr-FR");
 
@@ -346,6 +346,7 @@ function afficherVerif() {
   // liste pas encore lue (rafraîchissement venu du fond pendant la lecture) : « Lecture de la liste… » reste affiché
   if (!etatVerif?.donnees) return;
   const zone = $("#vue-personnes"), liste = aVerifier();
+  const photos = [...new Map(liste.slice(0, 200).map((z) => [z.y.p.id, z.y.p])).values()];   // parcourues par ‹ ›
   const date = (etatVerif.donnees.cree || "").slice(0, 10).split("-").reverse().join("/");
   zone.replaceChildren(
     el("div", { class: "fiche-tete marge" }, el("button", { class: "icone", "aria-label": "Retour aux personnes", onclick: () => { fermer(); retourListe(); } }, "‹"),
@@ -357,8 +358,9 @@ function afficherVerif() {
       const cv = vignette(y);
       observateur.observe(cv);
       const quand = x.date ? x.date.split("-").reverse().join("/") : "date inconnue";
+      // toucher le visage : la photo entière en grand (2026-12-02, comme « À confirmer »)
       return el("div", { class: "carte-confirmer" },
-        el("button", { class: "carte-photo", title: "Corriger avec un autre nom", onclick: () => nommer.ouvrir(y.p, y.v) }, cv),
+        el("button", { class: "carte-photo", title: "Voir la photo entière", onclick: () => ouvrirPhotos(photos, photos.findIndex((p) => p.id === y.p.id)) }, cv),
         el("div", { class: "carte-choix" },
           el("p", { class: "petit" }, `Nommé ${x.nom}, photo du ${quand}`, x.impossible ? el("b", {}, ` — prise avant sa naissance`) : null),
           el("button", { class: "principal", onclick: () => decider(x, y, x.propose) }, `C'est ${prenom(x.propose)}`),

@@ -1596,6 +1596,9 @@ const observateurAvatars = new IntersectionObserver((entrees) => {
 fiche.installer({ message, confirmer,
   apres: () => { J.appliquer(); comptes = null; faceRef.clear(); donneesChangees(); majConfirmer(); rafraichirFond(); },
   voirPhotos: (n) => { criteres.noms = [n]; rafraichir(); versPhotos(); },
+  // photo entière ouverte depuis « Noms à vérifier » (2026-12-02, comme « À confirmer ») : par-dessus l'onglet, qui
+  // reste affiché à la fermeture ; ‹ › parcourent les photos de la liste
+  ouvrirPhotos: (photos, i) => { vliste = photos; visSource = "personnes"; ouvrir(i, 0, true); },
   retourListe: () => vuePersonnes() });
 function vuePersonnes() {
   if (fiche.ouverte()) { fiche.rafraichir(); return; }
