@@ -227,9 +227,39 @@ export function afficher() {
   if (ouvert) afficherDocument(zone); else afficherListe();
 }
 
+// Icônes au style de l'Explorateur de Windows 10 (demande du 2026-12-02 : « les icônes que j'ai sur Windows ») :
+// dossier jaune, PDF rouge (Acrobat), Word bleu, Excel vert, PowerPoint orange, image, texte (Bloc-notes), son.
+// Dessinées ici (les images de Microsoft et d'Adobe ne peuvent pas être copiées dans ce code public) ; le nom du
+// type reste lu par les lecteurs d'écran.
+const PAGE = '<path d="M7 2.5h12.5L26 9v20.5H7z" fill="#fff" stroke="#9a9a9a"/><path d="M19.5 2.5V9H26" fill="#e9e9e9" stroke="#9a9a9a"/>';
+const LETTRE = (couleur, l) => `${PAGE}<g fill="#c8c8c8"><rect x="15" y="13" width="8" height="1.6"/><rect x="15" y="17" width="8" height="1.6"/><rect x="15" y="21" width="8" height="1.6"/><rect x="15" y="25" width="8" height="1.6"/></g>`
+  + `<rect x="2.5" y="11.5" width="14" height="14" rx="1.6" fill="${couleur}"/><text x="9.5" y="22.3" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-weight="700" font-size="10" fill="#fff">${l}</text>`;
+const ICONES = {
+  dossier: '<path d="M2.5 7.5a1.5 1.5 0 0 1 1.5-1.5h7l2.5 2.5H28a1.5 1.5 0 0 1 1.5 1.5v2H2.5z" fill="#e0a63a"/>'
+    + '<path d="M2.5 11h27v15a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 26z" fill="#ffcd4d"/><path d="M2.5 11h27v1.4h-27z" fill="#ffe08a"/>',
+  pdf: `${PAGE}<rect x="7" y="17" width="19" height="9" fill="#d7261e"/><text x="16.5" y="24.2" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-weight="700" font-size="7" fill="#fff">PDF</text>`
+    + '<path d="M11.5 14.2c1.6-4.2 2.6-6.4 3.4-6.4.9 0 .2 3-1.4 5.5-1.3 2.1 3.4 1.2 6.3 1.5" fill="none" stroke="#d7261e" stroke-width="1.2" stroke-linecap="round"/>',
+  word: LETTRE("#185abd", "W"),
+  excel: LETTRE("#107c41", "X"),
+  diapos: LETTRE("#c43e1c", "P"),
+  image: `${PAGE}<rect x="9.5" y="12" width="14" height="12" fill="#cfe6fb"/><circle cx="19.5" cy="15.5" r="1.8" fill="#f7c948"/>`
+    + '<path d="M9.5 24l4.5-6 3.2 4 2.1-2.5L23.5 24z" fill="#3d8d4b"/>',
+  texte: `${PAGE}<g fill="#7f7f7f"><rect x="10" y="12" width="12" height="1.2"/><rect x="10" y="15" width="12" height="1.2"/><rect x="10" y="18" width="12" height="1.2"/><rect x="10" y="21" width="9" height="1.2"/></g>`,
+  son: `${PAGE}<path d="M14 23.5V14l8-2v9.5" fill="none" stroke="#e8761e" stroke-width="1.6"/><circle cx="12.6" cy="23.6" r="2" fill="#e8761e"/><circle cx="20.6" cy="21.6" r="2" fill="#e8761e"/>`,
+  autre: PAGE,
+};
+function icone(sorte, libelle) {
+  const s = el("span", { class: "papier-badge", role: "img", "aria-label": libelle, title: libelle });
+  s.innerHTML = `<svg viewBox="0 0 32 32" width="34" height="34" aria-hidden="true">${ICONES[sorte] || ICONES.autre}</svg>`;
+  return s;
+}
 function badge(x) {
   const t = typeDe(x.ext);
-  return el("span", { class: "papier-badge " + t }, t === "office" ? libelleOffice(x.ext) : LIBELLES[t]);
+  if (t === "office") {
+    const l = libelleOffice(x.ext);
+    return icone(l === "Tableur" ? "excel" : l === "Diapos" ? "diapos" : "word", l);
+  }
+  return icone(t === "vignette" ? "image" : t, LIBELLES[t]);
 }
 function ligneDoc(x, avecChemin) {
   const ep = estEpingle(x.id);
@@ -240,7 +270,7 @@ function ligneDoc(x, avecChemin) {
 function ligneDossier(k) {
   const d = dossiers[k];
   return el("button", { class: "papier-ligne", onclick: () => { courant = k; texteRecherche = champ.value = ""; afficherListe(); $("#vue-papiers").scrollTop = 0; } },
-    el("span", { class: "papier-badge dossier" }, "Dossier"),
+    icone("dossier", "Dossier"),
     el("span", { class: "papier-texte" }, el("span", { class: "papier-nom" }, d.nom),
       el("small", {}, [pluriel(total(k), "document", "documents"), d.description].filter(Boolean).join(" · "))));
 }
