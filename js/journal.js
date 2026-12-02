@@ -257,6 +257,8 @@ export function deciderRotation(id, k) {
   modifie = true;
 }
 export const rotationDe = (id) => fusion.decisions["rot:" + id]?.k || 0;
+// décisions d'un genre (« dup: » pour les doublons…), annulées exclues
+export const decisionsDe = (prefixe) => Object.fromEntries(Object.entries(fusion.decisions).filter(([k, d]) => k.startsWith(prefixe) && d.nom != null));
 function appliquerRotations() {
   for (const [cle, d] of Object.entries(fusion.decisions)) {
     if (!cle.startsWith("rot:")) continue;

@@ -17,6 +17,7 @@ import * as carteVue from "./carte.js";
 import { apresConstruction } from "./donnees.js";
 import * as idees from "./idees.js";
 import * as albums from "./ecran-albums.js";
+import * as doublons from "./ecran-doublons.js";
 import * as video from "./video.js";
 import * as nommer from "./ecran-nommer.js";
 import * as zoom from "./zoom.js";
@@ -391,6 +392,10 @@ idees.installer({ message, messageErreur, retour });
 albums.installer({ message, messageErreur, confirmer, retour, ouvrirDans, estOuvert: () => ongletCourant === "albums" });
 albums.avantActionLongue(sessionAvantAction);
 // Papiers et Musique (2026-11-29). estOuvert peut être appelé avant la déclaration de ongletCourant (plus bas) : protégé.
+doublons.installer({ message, messageErreur, confirmer,
+  ouvrirPhotos: (photos, i) => { vliste = photos; visSource = "doublons"; ouvrir(i, 0, true); },
+  apres: () => { J.appliquer(); donneesChangees(); rafraichirFond(); },
+  synchroniser: () => synchroniserDiscret() });
 const ongletEst = (o) => { try { return ongletCourant === o; } catch { return false; } };
 papiers.installer({ message, messageErreur, estOuvert: () => ongletEst("papiers") });
 musique.installer({ message, messageErreur, estOuvert: () => ongletEst("musique"), ouvrirOnglet: (o) => ouvrirOnglet(o) });
@@ -1407,8 +1412,10 @@ $("#menu").addEventListener("click", async (e) => {
   if (history.state === "panneau") {
     retourSilencieux = true;
     if (a === "idees") window.addEventListener("popstate", () => setTimeout(() => idees.ouvrir(), 0), { once: true });
+    if (a === "doublons") window.addEventListener("popstate", () => setTimeout(() => ouvrirOnglet("doublons"), 0), { once: true });
     history.back();
   } else if (a === "idees") idees.ouvrir();
+  else if (a === "doublons") ouvrirOnglet("doublons");
   if (a === "synchroniser") synchroniserDiscret(true);
   if (a === "mise-a-jour") activerMiseAJour();
   if (a === "restaurer-suppression") restaurerDerniere();
@@ -1571,13 +1578,15 @@ function basculerOnglet(o) {
   $("#vue-albums").hidden = o !== "albums";
   $("#vue-papiers").hidden = o !== "papiers";
   $("#vue-musique").hidden = o !== "musique";
-  // Papiers et Musique : la recherche, les filtres et le résumé des photos sont masqués (styles.css)
-  $("#appli").dataset.espace = o === "papiers" || o === "musique" ? o : "photos";
+  $("#vue-doublons").hidden = o !== "doublons";   // ouvert par le menu ⋮ (pas d'onglet dans la barre)
+  // Papiers, Musique, Doublons : la recherche, les filtres et le résumé des photos sont masqués (styles.css)
+  $("#appli").dataset.espace = o === "papiers" || o === "musique" || o === "doublons" ? o : "photos";
   if (o !== "papiers") papiers.quitter();
   document.querySelector(`#onglets button[data-onglet="${o}"]`)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   musique.apresChangementOnglet();
   if (o === "papiers") { papiers.afficher(); majFrise(); return; }
   if (o === "musique") { musique.afficher(); majFrise(); return; }
+  if (o === "doublons") { doublons.afficher(); majFrise(); return; }
   if (o === "personnes") vuePersonnes();
   if (o === "evenements") vueEvenements();
   if (o === "confirmer") ecranConfirmer.afficher();
