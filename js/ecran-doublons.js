@@ -73,25 +73,44 @@ function rendre() {
   const zone = $("#vue-doublons"), liste = aDecider();
   const date = (donnees?.cree || "").slice(0, 10).split("-").reverse().join("/");
   const toutes = [];
+  cartes.clear();
   for (const x of liste.slice(0, 100)) for (const q of roles(x)) { const p = etat.parId.get(q.id); if (p && !toutes.includes(p)) toutes.push(p); }
   mini.adresses(toutes.map((p) => p.id), "c800x800");   // une demande groupée (lots de 20) au lieu de 200 (audit D6)
   zone.replaceChildren(
     el("h2", { class: "marge" }, "Doublons à vérifier"),
-    el("p", { class: "petit marge" }, liste.length
+    el("p", { class: "petit marge", id: "doublons-entete" }, liste.length
       ? `${nf.format(liste.length)} paire${liste.length > 1 ? "s" : ""} de photos identiques (calculé le ${date}, d'après l'image : les noms inscrits ou une rotation ne changent rien). `
         + "La copie écartée va dans « _Quarantaine doublons » : rien n'est supprimé ; les noms donnés sur elle passent sur la copie gardée."
       : `Aucun doublon à vérifier (liste du ${date}).`),
-    liste.length > 1 ? el("p", { class: "marge" }, el("button", { onclick: () => toutMettreDeCote(liste) }, `Tout mettre de côté (${nf.format(liste.length)})`)) : null,
-    el("div", { class: "doublons" }, ...liste.slice(0, 100).map((x) => {
-      const [g, e] = roles(x);
-      return el("div", { class: "doublon" },
-        el("div", { class: "doublon-paire" }, carteCopie(g, true, toutes), carteCopie(e, false, toutes)),
-        el("div", { class: "ligne-outils" },
-          el("button", { class: "principal", onclick: () => mettreDeCote(x) }, "Mettre de côté"),
-          el("button", { onclick: () => { inverses.has(x.cle) ? inverses.delete(x.cle) : inverses.add(x.cle); rendre(); } }, "Inverser"),
-          el("button", { onclick: () => garderLesDeux(x) }, "Garder les deux")));
-    })),
+    liste.length > 1 ? el("p", { class: "marge" }, el("button", { id: "doublons-tout", onclick: () => toutMettreDeCote(aDecider()) }, `Tout mettre de côté (${nf.format(liste.length)})`)) : null,
+    el("div", { class: "doublons" }, ...liste.slice(0, 100).map((x) => carteDoublon(x, toutes))),
     liste.length > 100 ? el("p", { class: "petit marge" }, `Les ${nf.format(liste.length - 100)} autres apparaîtront ensuite.`) : null);
+}
+// Une paire. Après une action, seule sa carte disparaît (2026-12-02 : tout l'écran était refait à chaque photo, 200
+// images rechargées, et une synchronisation lancée : « ça rame après quelques photos traitées »).
+const cartes = new Map();   // clé -> élément
+function carteDoublon(x, toutes) {
+  const [g, e] = roles(x);
+  const c = el("div", { class: "doublon" },
+    el("div", { class: "doublon-paire" }, carteCopie(g, true, toutes), carteCopie(e, false, toutes)),
+    el("div", { class: "ligne-outils" },
+      el("button", { class: "principal", onclick: () => mettreDeCote(x) }, "Mettre de côté"),
+      el("button", { onclick: () => { inverses.has(x.cle) ? inverses.delete(x.cle) : inverses.add(x.cle); c.replaceWith(carteDoublon(x, toutes)); } }, "Inverser"),
+      el("button", { onclick: () => garderLesDeux(x) }, "Garder les deux")));
+  cartes.set(x.cle, c);
+  return c;
+}
+function retirerCarte(cle) {
+  cartes.get(cle)?.remove();
+  cartes.delete(cle);
+  // les autres paires devenues sans objet (même photo dans un groupe de 3 copies ou plus) partent aussi : leur bouton
+  // ne ferait plus rien
+  const restent = aDecider(), garder = new Set(restent.map((x) => x.cle));
+  for (const [k, c] of cartes) if (!garder.has(k)) { c.remove(); cartes.delete(k); }
+  const n = restent.length, b = $("#doublons-tout"), t = $("#doublons-entete");
+  if (t) t.textContent = n ? `${nf.format(n)} paire${n > 1 ? "s" : ""} de photos identiques à vérifier. La copie écartée va dans « _Quarantaine doublons » : rien n'est supprimé ; les noms donnés sur elle passent sur la copie gardée.`
+    : "Plus aucun doublon à vérifier.";
+  if (b) { b.textContent = `Tout mettre de côté (${nf.format(n)})`; b.hidden = n < 2; }
 }
 
 // ------------------------------------------------------------------ actions
@@ -119,8 +138,11 @@ function reporterNoms(source, cible) {
 }
 // Dossier « Images/_Quarantaine doublons/<même chemin> », créé au besoin. Audit D3, D4 : descente dossier par dossier
 // (noms encodés un par un : « # » ou « ? » dans un nom) ; dossier d'origine inconnu ou hors d'Images : refusé.
+// Dossiers déjà trouvés ou créés, gardés pour la séance (2026-12-02 : 2 à 4 demandes à OneDrive par photo déplacée).
+const dossiersQuar = new Map();   // chemin d'origine -> id du dossier de quarantaine
 async function dossierQuarantaine(chemin) {
   if (!/^Images(\/|$)/.test(chemin || "") || chemin.includes("_Quarantaine doublons")) throw new Error("dossier d'origine inconnu");
+  if (dossiersQuar.has(chemin)) return dossiersQuar.get(chemin);
   const parties = ["_Quarantaine doublons", ...chemin.split("/").slice(1).filter(Boolean)];
   let parent = await graph("/me/drive/root:/Images?select=id");
   for (const nom of parties) {
@@ -134,6 +156,7 @@ async function dossierQuarantaine(chemin) {
         body: { name: nom, folder: {}, "@microsoft.graph.conflictBehavior": "fail" } });
     }
   }
+  dossiersQuar.set(chemin, parent.id);
   return parent.id;
 }
 async function deplacer(x, silencieux = false) {
@@ -164,13 +187,17 @@ async function remettre(x, pe, origine) {
     faits.delete(x.cle); mises.delete(pe.id); pe.q = false;
     noter("doublon", `Doublon remis dans son dossier : ${pe.nom}`, { photos: [pe.id] });
     finir();
+    rendre();   // la paire revient : seul cas où tout l'écran est refait
   } catch (err) { message("Impossible de remettre la photo : " + messageErreur(err) + "."); }
   finally { enCours--; }
 }
-function finir() { J.enregistrer().catch((e) => console.warn("journal", e)); apres(); synchroniser(); rendre(); }
+// Après une action : journal (écriture regroupée), données de l'appli. Plus de synchronisation lancée à chaque photo :
+// la photo est déjà marquée « mise de côté » ici, OneDrive le confirmera à la synchronisation de chaque minute.
+function finir() { J.enregistrer().catch((e) => console.warn("journal", e)); apres(); }
 async function mettreDeCote(x) {
   enCours++;
-  try { await deplacer(x); } catch (e) { message("Doublon non déplacé : " + messageErreur(e) + "."); }
+  try { if (await deplacer(x)) retirerCarte(x.cle); }
+  catch (e) { message("Doublon non déplacé : " + messageErreur(e) + "."); }
   finally { enCours--; }
   finir();
 }
@@ -178,21 +205,30 @@ function garderLesDeux(x) {
   J.decider("dup:" + x.cle, "garder");
   faits.add(x.cle);
   noter("doublon", `Doublons gardés tous les deux : ${x.garder.nom} et ${x.ecarter.nom}`);
+  retirerCarte(x.cle);
   finir();
 }
+// « Tout mettre de côté » : l'avancement se voit tout de suite (2026-12-02 : premier message seulement après 10 photos,
+// le bouton semblait ne rien faire), chaque paire traitée disparaît, on peut arrêter.
+let arretTout = false;
 async function toutMettreDeCote(liste) {
+  if (enCours) { message("Une mise de côté est déjà en cours."); return; }
   if (!(await confirmer({ titre: `Mettre de côté ${nf.format(liste.length)} doublons ?`, bouton: "Mettre de côté", danger: false,
     texte: "Chaque copie écartée va dans « _Quarantaine doublons » (rien n'est supprimé) ; les noms donnés sur elle passent sur la copie gardée." }))) return;
-  let n = 0, echecs = 0;
+  let n = 0, echecs = 0, vus = 0;
+  arretTout = false;
   enCours++;
+  const avancer = () => message(`Mise de côté : ${vus} sur ${nf.format(liste.length)}…`, "Arrêter", () => { arretTout = true; }, 600000);
+  avancer();
   try {
     for (const x of liste) {
-      try { if (await deplacer(x, true)) n++; } catch (e) { console.warn("doublon", e); echecs++; }
-      if ((n + echecs) % 10 === 0) message(`Mise de côté… ${n} sur ${liste.length}`, null, null, 4000);
-      // journal écrit en cours de route (toutes les 20) : rien de perdu si l'application est fermée au milieu
+      if (arretTout) break;
+      try { if (await deplacer(x, true)) { n++; retirerCarte(x.cle); } } catch (e) { console.warn("doublon", e); echecs++; }
+      vus++;
+      if (!arretTout) avancer();
       if (n && n % 20 === 0) J.enregistrer().catch((e) => console.warn("journal", e));
     }
   } finally { enCours--; }
-  message(`${nf.format(n)} doublon${n > 1 ? "s" : ""} mis de côté${echecs ? `, ${echecs} en échec (connexion ?)` : ""}.`, null, null, 8000);
+  message(`${nf.format(n)} doublon${n > 1 ? "s" : ""} mis de côté${echecs ? `, ${echecs} en échec (connexion ?)` : ""}${arretTout ? " (arrêté)" : ""}.`, null, null, 8000);
   finir();
 }
