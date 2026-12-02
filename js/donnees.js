@@ -68,6 +68,32 @@ function dateDeTri(p, limite) {
   return p.dsrc === "f" || !p.date || p.date > limite ? "" : p.date;
 }
 
+// Date et lieu tirés des NOMS des dossiers et des fichiers (2026-12-02, scripts\infos_noms.py → infos/infos.json.gz) :
+// seulement là où il manque quelque chose (photo sans date fiable, photo sans GPS) ; toujours dits « d'après le nom ».
+// { lieux: [[nom, pays, lat, lon]], dossiers: {chemin: [date, n° lieu]}, fichiers: {id: [date, n° lieu]} } ; un dossier
+// absent de la liste (créé depuis) prend l'info de son plus proche parent connu.
+let infos = null;
+function infoDe(p) {
+  const f = infos.fichiers[p.id];
+  let ch = cheminDossier(p.dos), d = null;
+  while (ch && !(d = infos.dossiers[ch])) { const i = ch.lastIndexOf("/"); ch = i > 0 ? ch.slice(0, i) : ""; }
+  // ce que le fichier ne dit pas vient du dossier
+  return { date: f?.[0] || d?.[0] || "", lieu: f && f[1] >= 0 ? f[1] : d ? d[1] : -1 };
+}
+// "2006" -> milieu de l'année ; "2006-08" -> milieu du mois (tri et filtres) ; la précision reste dans p.dNom
+const dateComplete = (d) => (d.length === 4 ? `${d}-07-01T12:00:00` : d.length === 7 ? `${d}-15T12:00:00` : `${d}T12:00:00`);
+function appliquerInfosPhoto(p) {
+  const i = infoDe(p);
+  if (i.date && (p.dsrc === "f" || p.dsrc === "r")) { p.dNom = i.date; p.dt = dateComplete(i.date); }
+  if ((p.lat == null || (p.lat === 0 && p.lon === 0)) && i.lieu >= 0) p.lieuNom = infos.lieux[i.lieu];
+}
+export async function chargerInfos() {
+  try { infos = (await lireJsonAppli("infos/infos.json.gz", { gz: true })).donnees; }
+  catch (e) { if (e.status !== 404) console.warn("infos des noms", e); return false; }
+  if (etat._brut) construire(etat._brut);
+  return true;
+}
+
 function construire(brut) {
   const { base, vis, dos, ajouts, supprimes } = brut;
   const limite = new Date(Date.now() + 2 * 86400e3).toISOString().slice(0, 19);
@@ -95,6 +121,7 @@ function construire(brut) {
     // quarantaine des doublons d'après le dossier actuel (une photo déplacée depuis l'export change d'état)
     const ch = cheminDossier(p.dos);
     if (!ch.startsWith("?")) p.q = enQuarantaine(ch);
+    if (infos && !p.q) appliquerInfosPhoto(p);
   }
   // du plus récent au plus ancien ; les dates inconnues à la fin
   etat.photos = [...parId.values()].sort((a, b) => (a.dt === b.dt ? (a.nom < b.nom ? -1 : 1) : !a.dt ? 1 : !b.dt ? -1 : a.dt < b.dt ? 1 : -1));
