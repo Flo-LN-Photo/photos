@@ -57,6 +57,12 @@ function vignette(x) {
   }, taille);
   return cv;
 }
+// Loupe en haut à gauche d'un visage (2026-12-02, groupes et fiche Personne) : la photo entière en grand, pour vérifier ;
+// ‹ › parcourent les photos de la mosaïque. Toucher le visage garde son rôle (marquer intrus).
+function loupe(photos, p) {
+  return el("button", { class: "fiche-loupe", "aria-label": "Voir la photo entière", title: "Voir la photo entière",
+    onclick: (e) => { e.stopPropagation(); ouvrirPhotos(photos, Math.max(0, photos.findIndex((q) => q.id === p.id))); } }, "⤢");
+}
 const observateur = new IntersectionObserver((entrees) => {
   for (const e of entrees) if (e.isIntersecting) { observateur.unobserve(e.target); e.target._dessiner?.(); }
 }, { rootMargin: "300px" });
@@ -84,12 +90,13 @@ function afficher() {
     bConfirmer.disabled = !n; bConfirmer.textContent = `Confirmer les ${nf.format(n)} proposés affichés`;
   };
   majBoutons();
+  const photosFiche = [...new Map(montres.map((x) => [x.p.id, x.p])).values()];
   const grille = el("div", { class: "fiche-grille" }, ...montres.map((x, i) => {
     const cv = vignette(x);
     observateur.observe(cv);
     const t = el("div", { class: "fiche-visage" + (x.auto ? " auto" : "") + (f.intrus.has(i) ? " intrus" : ""), role: "button", tabindex: "0",
       "aria-label": `${x.auto ? "Proposé" : "Nommé"} : ${f.nom}${f.intrus.has(i) ? " (marqué intrus)" : ""}`, title: "Toucher : marquer comme intrus" },
-    cv, x.auto ? el("span", { class: "fiche-badge" }, x.v.niveau >= 2 ? "?" : "??") : null,
+    cv, x.auto ? el("span", { class: "fiche-badge" }, x.v.niveau >= 2 ? "?" : "??") : null, loupe(photosFiche, x.p),
     el("button", { class: "fiche-crayon", "aria-label": "Autre nom…", title: "Autre nom…", onclick: (e) => { e.stopPropagation(); nommer.ouvrir(x.p, x.v); } }, "✎"));
     // seule la vignette touchée et les boutons changent (pas de nouveau dessin de la mosaïque)
     const basculer = () => { f.intrus.has(i) ? f.intrus.delete(i) : f.intrus.add(i); t.classList.toggle("intrus", f.intrus.has(i)); majBoutons(); };
@@ -269,11 +276,13 @@ function afficherGroupe(x) {
     bNom.textContent = `Nommer les ${n}`; bNom.disabled = !n;
   };
   champ.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); nommerGroupe(x, champ.value); } });
+  const photosGroupe = [...new Map(x.visages.map((y) => [y.p.id, y.p])).values()];
   const grille = el("div", { class: "fiche-grille" }, ...x.visages.map((y, i) => {
     const cv = vignette(y);
     observateur.observe(cv);
     const t = el("div", { class: "fiche-visage" + (G.intrus.has(i) ? " intrus" : ""), role: "button", tabindex: "0", title: "Toucher : écarter du groupe" },
-      cv, el("button", { class: "fiche-crayon", "aria-label": "Autre nom…", title: "Autre nom…", onclick: (e) => { e.stopPropagation(); nommer.ouvrir(y.p, y.v); } }, "✎"));
+      cv, loupe(photosGroupe, y.p),
+      el("button", { class: "fiche-crayon", "aria-label": "Autre nom…", title: "Autre nom…", onclick: (e) => { e.stopPropagation(); nommer.ouvrir(y.p, y.v); } }, "✎"));
     const basculer = () => { G.intrus.has(i) ? G.intrus.delete(i) : G.intrus.add(i); t.classList.toggle("intrus", G.intrus.has(i)); maj(); };
     t.addEventListener("click", basculer);
     t.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); basculer(); } });
