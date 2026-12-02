@@ -103,13 +103,21 @@ function demanderGroupe(id, taille) {
   if (!groupe) {
     groupe = { demandes: [], attente: new Promise((ok) => setTimeout(ok, 20)) };
     const g = groupe;
-    g.resultat = g.attente.then(() => {
+    // paquets de 20 l'un après l'autre, chacun servi dès sa réponse (les premiers demandés s'affichent d'abord)
+    g.paquets = g.attente.then(() => {
       groupe = null;
-      return lot(g.demandes.map(([i, t]) => `/me/drive/items/${i}/thumbnails?select=${t}`));
+      const out = [];
+      let precedent = Promise.resolve();
+      for (let i = 0; i < g.demandes.length; i += 20) {
+        const part = g.demandes.slice(i, i + 20);
+        precedent = precedent.catch(() => {}).then(() => lot(part.map(([x, t]) => `/me/drive/items/${x}/thumbnails?select=${t}`)));
+        out.push(precedent);
+      }
+      return out;
     });
   }
   const k = groupe.demandes.push([id, taille]) - 1;
-  return groupe.resultat.then((reps) => reps[k]);
+  return groupe.paquets.then((p) => p[Math.floor(k / 20)]).then((reps) => reps[k % 20]);
 }
 export async function adresse(id, taille = "c1600x1600", { prioritaire = false } = {}) {
   const cle = id + "|" + taille;
@@ -126,14 +134,23 @@ export async function adresse(id, taille = "c1600x1600", { prioritaire = false }
 }
 // Plusieurs adresses en une seule demande à OneDrive (photos voisines de la visionneuse, 2026-11-30 : demandées une
 // par une, chacune prenait jusqu'à 2 s au téléphone).
+// Par paquets de 20 envoyés l'un après l'autre, chaque paquet servi dès sa réponse (2026-12-02 : pour 200 images, rien
+// ne s'affichait avant la réponse du dernier paquet, ≈ 20 s) ; les premières de la liste arrivent d'abord.
 export function adresses(ids, taille = "c1600x1600") {
   const manquent = ids.filter((id) => !grandes.has(id + "|" + taille) && !grandesEnCours.has(id + "|" + taille));
   if (!manquent.length) return Promise.resolve();
-  const p = lot(manquent.map((id) => `/me/drive/items/${id}/thumbnails?select=${taille}`)).then((reps) => {
-    reps.forEach((r, k) => { const u = r?.value?.[0]?.[taille]?.url; if (u) grandes.set(manquent[k] + "|" + taille, u); });
-  }).catch(() => {});
-  for (const id of manquent) grandesEnCours.set(id + "|" + taille, p.then(() => grandes.get(id + "|" + taille) || "").finally(() => grandesEnCours.delete(id + "|" + taille)));
-  return p;
+  let precedent = Promise.resolve();
+  const paquets = [];
+  for (let i = 0; i < manquent.length; i += 20) {
+    const part = manquent.slice(i, i + 20);
+    const p = precedent.catch(() => {}).then(() => lot(part.map((id) => `/me/drive/items/${id}/thumbnails?select=${taille}`))).then((reps) => {
+      reps.forEach((r, k) => { const u = r?.value?.[0]?.[taille]?.url; if (u) grandes.set(part[k] + "|" + taille, u); });
+    }).catch(() => {});
+    precedent = p;
+    paquets.push(p);
+    for (const id of part) grandesEnCours.set(id + "|" + taille, p.then(() => grandes.get(id + "|" + taille) || "").finally(() => grandesEnCours.delete(id + "|" + taille)));
+  }
+  return Promise.all(paquets);
 }
 
 // Adresse en échec : oubliée, la prochaine demande en obtient une nouvelle (2026-11-30).
