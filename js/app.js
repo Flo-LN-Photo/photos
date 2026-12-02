@@ -5,6 +5,7 @@ import { etat, charger, synchroniser, derniereSynchroInfo, telechargerBase, reti
 import { mettreALaCorbeille, restaurer } from "./suppression.js";
 import { deriver, filtrer, criteresVides, categories, comptesPersonnes, nomsDe, invalider } from "./filtres.js";
 import * as mini from "./miniatures.js";
+import * as rot from "./rotation.js";
 import { graph } from "./graph.js";
 import * as cache from "./stockage.js";
 import { attribution, libelle, nomPays } from "./lieux.js";
@@ -1672,6 +1673,8 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   if (!p) return;
   if (!pr) { message("Cette photo n'est plus dans OneDrive."); return; }
   if (photoModifiee && photoModifiee !== p.id) proposerSoiree();   // on quitte une photo où des visages ont été nommés
+  if (tourEnAttente && tourEnAttente.p.id !== p.id) validerTour();   // photo tournée qu'on quitte : rotation enregistrée
+  $("#btn-tourner-vis").hidden = p.ty !== "i";
   courant = i;
   courantId = p.id;
   if ($("#visionneuse").hidden) history.pushState("panneau", "");
@@ -1914,6 +1917,7 @@ $("#vis-img").addEventListener("error", async () => {
 window.addEventListener("resize", placerCadres);
 function fermer() {
   if (photoModifiee) proposerSoiree();
+  validerTour();   // photo tournée : rotation enregistrée en fermant
   // comme Google Photos (2026-11-30) : après avoir fait défiler des photos, la grille revient là où est la dernière vue
   if (visSource === "grille" && courantId) {
     const i = liste.findIndex((p) => p.id === courantId);
@@ -2066,7 +2070,52 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") retour();
   if (e.key === "ArrowLeft") $("#vis-prec").click();
   if (e.key === "ArrowRight") $("#vis-suiv").click();
+  if ((e.key === "r" || e.key === "R") && !e.ctrlKey && !e.metaKey && !e.altKey && !$("#btn-tourner-vis").hidden) $("#btn-tourner-vis").click();
 });
+
+// ------------------------------------------------------------------ rotation (demande du 2026-12-02)
+// ↻ tourne la photo d'un quart de tour à l'écran ; la rotation est enregistrée dans la photo (OneDrive) dès qu'on passe
+// à une autre photo ou qu'on ferme la visionneuse (rotation.js). Quatre appuis : retour au départ, rien n'est écrit.
+let tourEnAttente = null;   // { p, k }
+function montrerTour(k) {
+  const img = $("#vis-img"), o = $("#vis-visages"), zone = $("#vis-cadre");
+  let s = 1;
+  if (k % 2 && img.offsetWidth && img.offsetHeight) s = Math.min(zone.clientWidth / img.offsetHeight, zone.clientHeight / img.offsetWidth);
+  for (const e of [img, o]) { e.style.rotate = k ? k * 90 + "deg" : ""; e.style.scale = k % 2 ? String(Math.round(s * 1000) / 1000) : ""; }
+}
+$("#btn-tourner-vis").addEventListener("click", () => {
+  const p = courantId && etat.parId.get(courantId);
+  if (!p || p.ty !== "i") return;
+  if (!tourEnAttente || tourEnAttente.p.id !== p.id) tourEnAttente = { p, k: 0 };
+  tourEnAttente.k = (tourEnAttente.k + 1) % 4;
+  montrerTour(tourEnAttente.k);
+  if (!tourEnAttente.k) tourEnAttente = null;
+});
+// en quittant la photo (autre photo, fermeture) : enregistrement, sans faire attendre
+function validerTour() {
+  const t = tourEnAttente;
+  tourEnAttente = null;
+  montrerTour(0);
+  if (!t || !t.k || !etat.parId.has(t.p.id) || enSuppression.has(t.p.id)) return;
+  enregistrerTour(t.p, t.k);
+}
+async function enregistrerTour(p, k, annulation = false) {
+  message(annulation ? "Annulation de la rotation…" : "Enregistrement de la rotation dans OneDrive…", null, null, 6000);
+  try {
+    const r = await rot.enregistrer(p.id, k);
+    J.deciderRotation(p.id, J.rotationDe(p.id) + k);
+    if (k % 2) [p.w, p.h] = [p.h, p.w];
+    for (const t of [undefined, "c1600x1600", "c800x800"]) mini.oublier(p.id, t);   // aperçus refaits par OneDrive
+    J.appliquer(); donneesChangees(); rafraichirFond();
+    noter("rotation", `${annulation ? "Rotation annulée" : "Photo tournée"} : ${p.nom} (${k * 90}° ; orientation ${r.ancienne} → ${r.nouvelle})`, { photos: [p.id] });
+    message(annulation ? "Rotation annulée." : "Photo tournée, enregistrée dans OneDrive.", annulation ? null : "Annuler",
+      annulation ? null : () => enregistrerTour(p, (4 - k) % 4, true), 10000);
+    J.enregistrer().catch((e) => console.warn("journal", e));
+  } catch (e) {
+    console.warn("rotation", e);
+    message(e.type === "format" ? e.message : "Rotation non enregistrée : " + messageErreur(e) + ".", null, null, 10000);
+  }
+}
 // balayage sur téléphone
 let x0 = null, y0 = null, sensGeste = null;
 // Sur une vidéo, le balayage marche partout sauf sur la bande des commandes en bas (barre de lecture), audit I5 ;

@@ -206,6 +206,7 @@ export const decisionDe = (cle) => { const d = fusion.decisions[cle]; return d &
 // catalogue : son entrée de journal est ignorée.
 export function appliquer() {
   appliquerJournaux();
+  appliquerRotations();
   P.appliquer();   // noms proposés recalculés (propositions.js)
   N.appliquer();   // renommages et réunions de noms (noms.js), toujours en dernier
 }
@@ -245,6 +246,36 @@ function appliquerJournaux() {
   }
 }
 let catalogueModifie = false;   // des visages du catalogue portent un nom venu des journaux (à rétablir si annulé)
+
+// Photos tournées dans l'application (rotation.js, 2026-12-02) : décision « rot:<photo> » = { k: quarts de tour dans
+// le sens des aiguilles d'une montre depuis l'orientation d'origine, date }. Les cadres des visages repérés AVANT la
+// rotation (catalogue, analyses et cadres tracés plus anciens) sont tournés d'autant ; ceux repérés après (analyse
+// faite sur l'aperçu déjà tourné) ne bougent pas. Le cadre d'origine est gardé (b0) : appliquer() peut être rappelé.
+export function deciderRotation(id, k) {
+  mien.decisions["rot:" + id] = { k: ((k % 4) + 4) % 4, date: new Date().toISOString() };
+  fusion.decisions["rot:" + id] = mien.decisions["rot:" + id];
+  modifie = true;
+}
+export const rotationDe = (id) => fusion.decisions["rot:" + id]?.k || 0;
+function appliquerRotations() {
+  for (const [cle, d] of Object.entries(fusion.decisions)) {
+    if (!cle.startsWith("rot:")) continue;
+    const id = cle.slice(4), p = etat.parId.get(id);
+    if (!p) continue;
+    for (const v of etat.visages.get(p.c) || []) {
+      const repere = v.ajout ? fusion.decisions[v.id]?.date : v.nouveau ? fusion.photos[id]?.date : null;
+      const apres = repere && repere > d.date;   // repéré sur la photo déjà tournée
+      if (!v.b0) v.b0 = v.b;
+      v.b = apres || !d.k ? v.b0 : cadreTourne(v.b0, d.k);
+    }
+  }
+}
+// Cadre d'un visage (x, y, l, h en fraction de l'image) après k quarts de tour dans le sens des aiguilles d'une montre.
+export function cadreTourne(b, k) {
+  let [x, y, w, h] = b;
+  for (let i = 0; i < ((k % 4) + 4) % 4; i++) [x, y, w, h] = [1 - (y + h), x, h, w];
+  return [x, y, w, h];
+}
 
 // Visages ajoutés à la main : posés dans la liste des visages de leur photo (celle du catalogue, de l'analyse récente,
 // ou une liste créée pour l'occasion). appliquer() étant rappelé souvent, ceux du passage précédent sont d'abord retirés.
