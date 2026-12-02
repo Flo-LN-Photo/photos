@@ -67,6 +67,13 @@ select.puce-filtre { appearance: none; -webkit-appearance: none; padding-right: 
 .puce-filtre.bascule.allumee::before { content: "✓ "; }
 .puce-filtre.bascule.eteinte { color: var(--doux); text-decoration: line-through; border-style: dashed; }
 .puce-filtre.reglage { color: var(--doux); }
+/* nombre de photos de chaque filtre (2026-12-02) : plus petit et plus léger que le libellé, jamais barré */
+.nb { font-size: 0.85em; font-weight: 400; opacity: 0.8; display: inline-block; text-decoration: none; white-space: nowrap; }
+/* au téléphone, le nombre passe sous le libellé : le bandeau tient toujours sur deux lignes */
+@media (max-width: 599px) {
+  #bandeau .puce-filtre.bascule { line-height: 1.1; padding-top: 3px; padding-bottom: 3px; }
+  #bandeau .nb { display: block; font-size: 0.78em; }
+}
 #compte-filtres { align-self: center; }
 /* résumé : nombre de photos, puis une puce avec une croix par filtre actif, et « Réinitialiser » */
 #resume { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 0 12px 6px; font-size: 13px; color: var(--doux); }
