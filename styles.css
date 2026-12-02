@@ -160,6 +160,7 @@ select.puce-filtre { appearance: none; -webkit-appearance: none; padding-right: 
 .fiche-visage.intrus { outline: 4px solid #c0392b; }
 .fiche-visage.intrus canvas { opacity: .35; }
 .fiche-visage.intrus::after { content: "✕"; position: absolute; inset: 0; display: grid; place-items: center; font-size: 34px; font-weight: 700; color: #c0392b; }
+.fiche-loupe { position: absolute; left: 3px; top: 3px; min-width: 30px; min-height: 30px; padding: 0; border-radius: 50%; background: rgba(255,255,255,.9); color: #000; font-size: 15px; z-index: 1; }
 .fiche-badge { position: absolute; left: 4px; bottom: 4px; background: rgba(0,0,0,.6); color: #fff; font-size: 12px; padding: 0 5px; border-radius: 6px; }
 .fiche-crayon { position: absolute; right: 3px; top: 3px; min-width: 30px; min-height: 30px; padding: 0; border-radius: 50%; background: rgba(255,255,255,.9); color: #000; font-size: 15px; z-index: 1; }
 .fiche-renommer summary { cursor: pointer; padding: 8px 0; }
