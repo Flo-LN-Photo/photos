@@ -153,6 +153,17 @@ window.addEventListener("online", () => { if (!$("#appli").hidden) { synchronise
 // ------------------------------------------------------------------ démarrage
 async function demarrer() {
   if (window.top !== window.self) { document.body.replaceChildren(); return; }   // jamais affichée dans le cadre d'un autre site
+  // retour de Microsoft pour la page d'analyse seule (appli Android, 2026-12-04) : connexion terminée ici (adresse de
+  // retour inscrite), puis retour à cette page, sans rien afficher
+  let apresConnexion = null;
+  try { apresConnexion = sessionStorage.getItem("pf.apresConnexion"); } catch { /* rien */ }
+  const retour = new URLSearchParams(location.search);
+  if (apresConnexion === "analyse" && (retour.has("code") || retour.has("error"))) {
+    let r = "ok";
+    try { await auth.terminerConnexion(); } catch (e) { console.warn("connexion", e); r = "erreur"; }
+    location.replace("analyse.html?connexion=" + r);
+    return;
+  }
   surveillerMisesAJour();
   if (history.state === "panneau") history.replaceState(null, "");   // rechargement avec un panneau ouvert
   if (CONFIG.clientId === "A_REMPLIR") { montrer("#accueil"); $("#msg-accueil").textContent = "Application pas encore inscrite auprès de Microsoft."; $("#btn-connexion").disabled = true; return; }

@@ -6,7 +6,11 @@ const AUTORITE = "https://login.microsoftonline.com/consumers/oauth2/v2.0";
 const PORTEE = "Files.ReadWrite offline_access";
 const CLE = "pf.jetons";
 
-const redirection = () => location.origin + location.pathname.replace(/index\.html$/, "");
+// Adresse de retour : le dossier de l'application (la seule inscrite), quelle que soit la page (index.html, ou
+// analyse.html depuis le 2026-12-04 : app.js renvoie alors vers la page d'analyse, voir demarrer).
+const redirection = () => location.origin + location.pathname.replace(/[^/]*$/, "");
+// Page d'analyse seule (appli Android, hors écran) : la connexion est seulement renouvelée, sans rien afficher.
+const silencieux = () => { try { return sessionStorage.getItem("pf.apresConnexion") === "analyse"; } catch { return false; } };
 
 function b64url(octets) {
   return btoa(String.fromCharCode(...new Uint8Array(octets))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -53,6 +57,7 @@ export async function seConnecter() {
   const p = new URLSearchParams({
     client_id: CONFIG.clientId, response_type: "code", redirect_uri: redirection(), response_mode: "query",
     scope: PORTEE, code_challenge: defi, code_challenge_method: "S256", state: etat,
+    ...(silencieux() ? { prompt: "none" } : {}),
   });
   // replace : le retour arrière ne ramène pas sur la page de Microsoft
   location.replace(AUTORITE + "/authorize?" + p);
