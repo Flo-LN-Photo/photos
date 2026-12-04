@@ -251,18 +251,32 @@ export function appliquer() {
 // Une photo du catalogue qui a des visages dans la base les garde : son entrée de journal est ignorée.
 const visagesDuCatalogue = (p) => typeof p.c === "number" && p.c >= 0 && (etat.visages.get(p.c) || []).some((v) => !v.nouveau);
 const parJournal = (p) => !p.cat || !visagesDuCatalogue(p);
+// Visages « en complément » (2026-12-04, scripts\detecter_petits.py --complements, journal « pc-complements ») : petits
+// visages oubliés sur des photos du catalogue qui en ont déjà ; ils s'AJOUTENT à ceux du catalogue (entrée marquée
+// « complement »). Comme les visages ajoutés à la main, ceux du passage précédent sont retirés avant d'être reposés.
+const parJournalOuComplement = (p, a) => parJournal(p) || !!a?.complement;
+let complementsPoses = [];
+const visageDuJournal = (id, c, v, k) => {
+  const d = decisionDe(id + "#" + k);
+  return { id: id + "#" + k, c, b: v.b, nom: d ? d.nom : null, manuel: d ? 1 : 0,
+    auto: v.niveau === "sur" || v.niveau === "confirmer" ? v.auto : null,
+    niveau: v.niveau === "sur" ? 2 : v.niveau === "confirmer" ? 1 : 0, proba: v.score, top: v.top, etat: v.niveau, nouveau: true };
+};
 function appliquerJournaux() {
+  for (const [liste, v] of complementsPoses) { const i = liste.indexOf(v); if (i >= 0) liste.splice(i, 1); }
+  complementsPoses = [];
   for (const [id, a] of Object.entries(fusion.photos)) {
     const p = etat.parId.get(id);
-    if (!p || !parJournal(p)) continue;
+    if (!p) continue;
+    if (!parJournal(p)) {
+      if (!a.complement) continue;
+      const liste = etat.visages.get(p.c);
+      a.visages.forEach((v, k) => { const w = { ...visageDuJournal(id, p.c, v, k), complement: true }; liste.push(w); complementsPoses.push([liste, w]); });
+      continue;
+    }
     const c = "n:" + id;
     p.c = c;
-    etat.visages.set(c, a.visages.map((v, k) => {
-      const d = decisionDe(id + "#" + k);
-      return { id: id + "#" + k, c, b: v.b, nom: d ? d.nom : null, manuel: d ? 1 : 0,
-        auto: v.niveau === "sur" || v.niveau === "confirmer" ? v.auto : null,
-        niveau: v.niveau === "sur" ? 2 : v.niveau === "confirmer" ? 1 : 0, proba: v.score, top: v.top, etat: v.niveau, nouveau: true };
-    }));
+    etat.visages.set(c, a.visages.map((v, k) => visageDuJournal(id, c, v, k)));
   }
   appliquerAjouts();
   // visages du catalogue nommés ou corrigés depuis l'application (étape 7) : « cat:<identifiant du visage> ». Le nom
@@ -361,7 +375,7 @@ export function exemples() {
     const m = /^(.+)#(\d+)$/.exec(cle);
     if (!m || cle.startsWith("cat:")) continue;
     const a = fusion.photos[m[1]], p = etat.parId.get(m[1]);
-    if (!a || !p || !parJournal(p)) continue;
+    if (!a || !p || !parJournalOuComplement(p, a)) continue;
     recents.push({ photo: m[1], k: +m[2], nom: d.nom, n: a.visages.length, e: a.visages[+m[2]]?.e });
   }
   return { recents, ajouts };
@@ -412,13 +426,14 @@ export function aConfirmer() {
   const out = [];
   for (const [id, a] of Object.entries(fusion.photos)) {
     const p = etat.parId.get(id);
-    if (!p || !parJournal(p) || p.q) continue;
+    if (!p || !parJournalOuComplement(p, a) || p.q) continue;
     const actuels = etat.visages.get(p.c) || [];
     a.visages.forEach((v, k) => {
       if (decisionDe(id + "#" + k)) return;
       // nom proposé recalculé (propositions.js, après « Mettre à jour la reconnaissance ») : il remplace celui de
-      // l'analyse, en premier choix (audit n° 5 du 29/11 : l'onglet contredisait la visionneuse)
-      const ev = actuels[k];
+      // l'analyse, en premier choix (audit n° 5 du 29/11 : l'onglet contredisait la visionneuse) ; retrouvé par son
+      // identifiant (avec les visages en complément, la liste commence par ceux du catalogue)
+      const ev = actuels.find((x) => x.id === id + "#" + k);
       let w = v;
       if (ev?.recalcule) {
         const niveau = ev.niveau === 2 ? "sur" : ev.niveau === 1 ? "confirmer" : ev.auto ? "a_nommer" : "inconnu";

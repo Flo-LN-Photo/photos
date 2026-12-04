@@ -77,7 +77,8 @@ async function demarrer() {
 
   const echecs = (await cache.lire("echecsAnalyse")) || {};
   const aFaire = etat.photos.filter((p) => !p.cat && p.ty === "i" && !p.q && !J.dejaAnalysee(p.id) && (echecs[p.id] || 0) < ECHECS_MAX);
-  const ajouts = J.ajoutsSansEmpreinte().length;
+  // cadres tracés sur des photos supprimées depuis : jamais complétés, ils ne doivent pas faire charger les modèles
+  const ajouts = J.ajoutsSansEmpreinte().filter((a) => etat.parId.has(a.photo)).length;
   if (!aFaire.length && !ajouts) { fin({ etat: "ok", analysees: 0, restantes: 0, message: "Aucune nouvelle photo à analyser." }); return; }
   const pause = conditions();
   if (pause) { fin({ etat: "arret", analysees: 0, restantes: aFaire.length, message: "Pas commencé : " + pause }); return; }
