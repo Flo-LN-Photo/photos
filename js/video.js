@@ -73,7 +73,7 @@ export const lisible = (p) => !ILLISIBLES.test(p.nom || "");
 
 export async function lire(p, img) {
   courante = p; info = null;
-  const poster = mini.connue(p.id);
+  const poster = mini.adresseConnue(p.id, "c1600x1600") || mini.connue(p.id);   // grand aperçu s'il est déjà connu
   if (!lisible(p)) {
     message("Ce format de vidéo ne se lit pas dans l'application : touchez « Lire dans OneDrive ».", null, null, 10000);
     return;
