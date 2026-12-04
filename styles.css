@@ -302,7 +302,9 @@ button.danger { background: #c62828; border-color: #c62828; color: #fff; }
 .choix-noms { display: flex; flex-wrap: wrap; gap: 6px; }
 .choix-noms button { min-height: 44px; }
 #nommer .pied { display: flex; justify-content: flex-end; margin-top: 12px; }
-#vis-video { max-width: 100%; max-height: 100%; display: block; background: #000; }
+/* toute la place, image cadrée dedans (2026-12-04 : avant le démarrage, Chrome donnait à la vidéo la taille de son image
+   d'attente, la vignette de 240 px de la grille : une petite case au milieu de l'écran) */
+#vis-video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
 /* boutons plein écran et paysage en plus (2026-12-04) : 10 icônes au plus doivent tenir en 360 px */
 @media (max-width: 400px) {
   #visionneuse .tete button.icone { min-width: 33px; padding: 6px 2px; }
