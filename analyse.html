@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://graph.microsoft.com https://login.microsoftonline.com https://*.1drv.com https://*.livefilestore.com https://*.onedrive.com https://*.microsoftpersonalcontent.com https://*.sharepoint.com https://*.svc.ms; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Photos famille — analyse</title>
+<link rel="icon" href="icones/icone.svg" type="image/svg+xml">
+</head>
+<body style="font-family: sans-serif; padding: 1em">
+<!-- Page sans grille, ouverte hors écran par l'appli Android d'analyse de fond (voir js/analyse-seule.js). -->
+<p>Analyse des visages des nouvelles photos.</p>
+<p id="etat">Démarrage…</p>
+<script type="module" src="js/analyse-seule.js"></script>
+</body>
+</html>
