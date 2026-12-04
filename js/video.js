@@ -15,6 +15,57 @@ export function installer(o) { ({ message, messageErreur, confirmer, synchronise
 const v = $("#vis-video");
 let courante = null, info = null, enCours = false;
 
+// Vidéo en train de jouer : le travail de fond (aperçus d'avance, analyse des visages, synchronisation) attend
+// (2026-12-04 : « c'est très saccadé, l'image se fige sans cesse »).
+export const enLecture = () => !v.hidden && !v.paused && !v.ended;
+
+// Chargement d'avance (2026-12-04). Les vidéos 4K des téléphones dépassent souvent ce que le réseau donne (mesuré :
+// 91 Mo pour 12 s, ≈ 60 Mbit/s) ; le navigateur repart dès qu'il a quelques images, puis se fige de nouveau, sans fin.
+// Ici, à chaque arrêt faute de données : pause, mesure de la vitesse de chargement (secondes de vidéo reçues par seconde),
+// et reprise seulement quand ce qui est chargé d'avance suffit pour aller jusqu'au bout sans nouvel arrêt (ou 8 s
+// d'avance si le réseau suit). L'avancement s'affiche sur la vidéo.
+const attenteZone = document.createElement("div");
+attenteZone.id = "vis-video-attente";
+attenteZone.hidden = true;
+v.after(attenteZone);
+let attente = null;   // { minuterie, debut, reprendre }
+const finChargee = () => {
+  for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime + 0.3 && v.buffered.end(i) >= v.currentTime) return v.buffered.end(i);
+  return v.currentTime;
+};
+function finAttente() {
+  if (!attente) return;
+  clearInterval(attente.minuterie);
+  attente = null;
+  attenteZone.hidden = true;
+}
+function attendreTampon() {
+  if (attente || v.hidden || !Number.isFinite(v.duration)) return;
+  const reprendre = !v.paused;
+  v.pause();
+  const mesures = [[performance.now(), finChargee()]];
+  attente = { reprendre, minuterie: setInterval(() => {
+    const maintenant = performance.now(), fin = finChargee(), reste = v.duration - v.currentTime, avance = fin - v.currentTime;
+    mesures.push([maintenant, fin]);
+    while (mesures.length > 2 && maintenant - mesures[0][0] > 6000) mesures.shift();
+    const [t0, f0] = mesures[0];
+    const vitesse = maintenant - t0 > 1500 ? (fin - f0) / ((maintenant - t0) / 1000) : 0;   // s de vidéo par s
+    // d'avance nécessaire pour finir sans arrêt : ce qui manque en jouant à la vitesse 1 pendant que ça charge
+    const besoin = vitesse >= 1.05 ? Math.min(reste, 8) : Math.min(reste, reste * (1 - vitesse) + 2);
+    const pct = Math.min(99, Math.round((100 * avance) / Math.max(besoin, 0.1)));
+    attenteZone.textContent = `Chargement de la vidéo… ${pct} %`;
+    attenteZone.hidden = false;
+    if (avance >= besoin - 0.05 || fin >= v.duration - 0.1) {
+      const r = attente.reprendre;
+      finAttente();
+      if (r) v.play().catch(() => {});
+    }
+  }, 500) };
+}
+v.addEventListener("waiting", () => { if (!v.seeking) attendreTampon(); });
+v.addEventListener("seeking", finAttente);
+v.addEventListener("play", () => { if (attente) { attente.reprendre = true; v.pause(); } });
+
 // Formats que les navigateurs ne lisent pas (anciennes caméras : 55 .avi, 13 .mts, 1 .wmv dans la base du 28/11) : on
 // ne tente même pas, l'aperçu reste et le message propose OneDrive, qui sait les convertir (2026-11-29).
 const ILLISIBLES = /\.(avi|mts|m2ts|wmv|mpg|mpeg|vob|flv)$/i;
@@ -51,6 +102,7 @@ export async function lire(p, img) {
       if (courante === p && v.videoWidth === 0 && v.videoHeight === 0)
         message("L'image de cette vidéo ne peut pas être affichée sur cet appareil : touchez « Lire dans OneDrive ».", null, null, 10000);
     };
+    v.preload = "auto";   // chargement commencé dès l'ouverture, avant même l'appui sur lecture
     v.src = it["@microsoft.graph.downloadUrl"];
     v.hidden = false;
     img.hidden = true;
@@ -59,6 +111,7 @@ export async function lire(p, img) {
   }
 }
 export function arreter() {
+  finAttente();
   courante = null;
   v.onerror = null;
   v.onloadedmetadata = null;

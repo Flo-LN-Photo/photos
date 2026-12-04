@@ -349,6 +349,8 @@ async function analyseFondSeul() {
       fin = conditionsAnalyse();
       if (fin) break;
       if (J.dejaAnalysee(p.id)) continue;   // faite entre-temps par un autre appareil (journaux relus en cours de route)
+      // vidéo en lecture : l'analyse attend (processeur et réseau pour la vidéo, 2026-12-04)
+      while (video.enLecture() && !arretAnalyse) await new Promise((r) => setTimeout(r, 1000));
       etatAnalyse(`Analyse des nouvelles photos : ${nf.format(n + 1)} / ${nf.format(aFaire.length)} photos`);
       try {
         J.ajouterAnalyse(p.id, await R.analyser(p));   // aucun visage trouvé = analyse valide, enregistrée
@@ -478,8 +480,9 @@ function autresAppareils() {
   albums.rafraichir();
   J.charger({ autresSeulement: true }).then(() => { J.appliquer(); donneesChangees(); majConfirmer(); rafraichirFond(); }).catch(() => {});
 }
+mini.definirPause(() => video.enLecture());   // préchargement des vignettes en pause pendant une vidéo
 setInterval(() => {
-  if (document.visibilityState !== "visible" || $("#appli").hidden || !navigator.onLine) return;
+  if (document.visibilityState !== "visible" || $("#appli").hidden || !navigator.onLine || video.enLecture()) return;
   const pas = navigator.connection?.type === "cellular" || navigator.connection?.saveData ? SYNCHRO_MOBILE : SYNCHRO_WIFI;
   if (Date.now() - derniereSynchro >= pas - 1000) synchroniserDiscret();
   autresAppareils();
@@ -1849,7 +1852,8 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   const sensVu = sens || 1, voisines = [];
   for (let k = 1; k <= nombreDevant(); k++) voisines.push(vliste[i + sensVu * k]);
   voisines.push(vliste[i - sensVu]);
-  precharger(voisines.filter((x) => x && x.ty === "i" && x.id !== p.id).map((x) => x.id));
+  // sur une vidéo, seulement la photo suivante : le réseau va d'abord à la vidéo (2026-12-04)
+  precharger(voisines.filter((x) => x && x.ty === "i" && x.id !== p.id).map((x) => x.id).slice(0, p.ty === "v" ? 1 : undefined));
   if (p.ty === "v") { video.lire(p, img); if (video.lisible(p)) return; }   // lecteur intégré (la vignette reste en attendant) ; format illisible : grand aperçu
   if (grande) return;
   let u = await (adressePrincipale || mini.adresse(p.id, TAILLE_VISIONNEUSE, { prioritaire: true }).catch(() => ""));   // échec : la vignette déjà affichée reste
@@ -2040,6 +2044,7 @@ function fermer() {
     }
   }
   $("#visionneuse").hidden = true; courant = -1; courantId = null;
+  if (enPleinEcran()) { if (paysage) { try { screen.orientation.unlock(); } catch { /* rien */ } } sortirPleinEcran(); }   // plein écran et paysage quittés avec la visionneuse
   video.arreter(); video.fermerCoupe(); nommer.fermer();
   zoom.remettre(); zoomPhoto = null;
   precharger([]);   // visionneuse fermée : préchargements abandonnés, images libérées
@@ -2190,6 +2195,56 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "ArrowLeft") $("#vis-prec").click();
   if (e.key === "ArrowRight") $("#vis-suiv").click();
   if ((e.key === "r" || e.key === "R") && !e.ctrlKey && !e.metaKey && !e.altKey && !$("#btn-tourner-vis").hidden) $("#btn-tourner-vis").click();
+  if ((e.key === "f" || e.key === "F") && !e.ctrlKey && !e.metaKey && !e.altKey && !$("#btn-plein-ecran").hidden) $("#btn-plein-ecran").click();
+});
+
+// ------------------------------------------------------------------ plein écran et paysage (demande du 2026-12-04)
+// Plein écran : toute la page passe en plein écran (les messages et la fenêtre « Nommer » restent visibles), la visionneuse
+// n'affiche plus que la photo ou la vidéo ; toucher la photo montre ou cache la barre du haut. Paysage (téléphone) :
+// plein écran puis écran verrouillé en paysage, comme le permet Android ; un second appui rend l'orientation au téléphone.
+// La sortie du plein écran (bouton, retour d'Android, Échap) remet tout comme avant.
+const pleinEcranPossible = !!document.documentElement.requestFullscreen;
+const paysagePossible = TELEPHONE && pleinEcranPossible && !!screen.orientation?.lock;
+$("#btn-plein-ecran").hidden = !pleinEcranPossible;
+$("#btn-paysage").hidden = !paysagePossible;
+let paysage = false;
+const enPleinEcran = () => !!document.fullscreenElement;
+async function entrerPleinEcran() {
+  if (!enPleinEcran()) await document.documentElement.requestFullscreen({ navigationUI: "hide" });
+}
+async function sortirPleinEcran() {
+  if (enPleinEcran()) await document.exitFullscreen().catch(() => {});
+}
+function majPleinEcran() {
+  const oui = enPleinEcran() && !$("#visionneuse").hidden;
+  $("#visionneuse").classList.toggle("plein", oui);
+  if (!oui) $("#visionneuse").classList.remove("barre");
+  $("#btn-plein-ecran").classList.toggle("actif", oui);
+  $("#btn-plein-ecran").setAttribute("aria-pressed", String(oui));
+  if (!enPleinEcran()) paysage = false;
+  $("#btn-paysage").classList.toggle("actif", paysage);
+  $("#btn-paysage").setAttribute("aria-pressed", String(paysage));
+  requestAnimationFrame(placerCadres);   // la photo a changé de taille : cadres des visages replacés
+}
+document.addEventListener("fullscreenchange", majPleinEcran);
+window.addEventListener("resize", () => { if (!$("#visionneuse").hidden) requestAnimationFrame(placerCadres); });
+$("#btn-plein-ecran").addEventListener("click", async () => {
+  try { if (enPleinEcran()) await sortirPleinEcran(); else await entrerPleinEcran(); }
+  catch (e) { console.warn("plein écran", e); message("Plein écran impossible sur cet appareil.", null, null, 3000); }
+});
+$("#btn-paysage").addEventListener("click", async () => {
+  try {
+    if (paysage) { screen.orientation.unlock(); paysage = false; majPleinEcran(); return; }
+    await entrerPleinEcran();
+    await screen.orientation.lock("landscape");
+    paysage = true;
+    majPleinEcran();
+  } catch (e) { console.warn("paysage", e); message("Le mode paysage n'est pas possible ici : tournez le téléphone (rotation automatique).", null, null, 4000); }
+});
+// en plein écran, toucher la photo (ni un visage, ni un bouton, ni les commandes de la vidéo) montre ou cache la barre
+$("#vis-cadre").addEventListener("click", (e) => {
+  if (!$("#visionneuse").classList.contains("plein") || e.target.closest("button, .cadre, video, #vis-visages.dessin")) return;
+  $("#visionneuse").classList.toggle("barre");
 });
 
 // ------------------------------------------------------------------ rotation (demande du 2026-12-02)

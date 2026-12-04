@@ -255,6 +255,9 @@ let fondActifs = 0;
 // Pas de préchargement avant que le premier écran soit affiché (2026-12-01) : app.js donne le feu vert.
 let feuVert = false;
 export function autoriserFond() { feuVert = true; if (fondIds.length) etapeFond(); }
+// Pause demandée par l'application (vidéo en lecture, 2026-12-04) : le préchargement attend, la vidéo a tout le réseau.
+let enPause = () => false;
+export function definirPause(f) { enPause = f; }
 function etapeFond() {
   clearTimeout(fondPause);
   if (!feuVert) return;
@@ -264,7 +267,7 @@ function etapeFond() {
 async function ouvrier() {
   for (;;) {
     // les vignettes visibles d'abord ; rien en arrière-plan
-    while (file.length || actifs || document.visibilityState !== "visible") {
+    while (file.length || actifs || document.visibilityState !== "visible" || enPause()) {
       if (document.visibilityState !== "visible") return;   // reprise au retour au premier plan
       await dormir(1000);
     }
