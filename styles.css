@@ -303,6 +303,21 @@ button.danger { background: #c62828; border-color: #c62828; color: #fff; }
 .choix-noms button { min-height: 44px; }
 #nommer .pied { display: flex; justify-content: flex-end; margin-top: 12px; }
 #vis-video { max-width: 100%; max-height: 100%; display: block; background: #000; }
+/* boutons plein écran et paysage en plus (2026-12-04) : 10 icônes au plus doivent tenir en 360 px */
+@media (max-width: 400px) {
+  #visionneuse .tete button.icone { min-width: 33px; padding: 6px 2px; }
+  #visionneuse .tete svg { width: 20px; height: 20px; }
+}
+/* plein écran (2026-12-04) : seulement la photo ; toucher la photo montre ou cache la barre du haut, posée par-dessus */
+#visionneuse.plein #vis-infos, #visionneuse.plein #coupe { display: none; }
+#visionneuse.plein .tete { position: absolute; top: 0; left: 0; right: 0; z-index: 5; background: linear-gradient(rgba(0,0,0,.75), rgba(0,0,0,0));
+  transition: opacity .2s; opacity: 0; pointer-events: none; }
+#visionneuse.plein.barre .tete { opacity: 1; pointer-events: auto; }
+#visionneuse.plein .nav { opacity: 0; }
+#visionneuse.plein.barre .nav { opacity: 1; }
+/* chargement d'avance d'une vidéo (2026-12-04) */
+#vis-video-attente { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,.7); color: #fff;
+  padding: 10px 16px; border-radius: 20px; font-size: 15px; pointer-events: none; z-index: 2; }
 .cadre span { font-size: 13px; font-weight: 600; }
 /* visage désigné par son nom sous la photo (survol à la souris, appui au téléphone) */
 #vis-visages .cadre.surligne { border: 3px solid #ffd76a; border-style: solid; box-shadow: 0 0 0 2px rgba(0,0,0,.55), 0 0 18px rgba(255,215,106,.8); z-index: 1; }
