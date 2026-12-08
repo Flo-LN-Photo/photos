@@ -256,11 +256,24 @@ const parJournal = (p) => !p.cat || !visagesDuCatalogue(p);
 // « complement »). Comme les visages ajoutés à la main, ceux du passage précédent sont retirés avant d'être reposés.
 const parJournalOuComplement = (p, a) => parJournal(p) || !!a?.complement;
 let complementsPoses = [];
-const visageDuJournal = (id, c, v, k) => {
+// Nommé d'office au-dessus de SEUIL_AUTO (2026-12-08, demande : « la reconnaissance se trompe très peu, mais me
+// demande de tout confirmer »). Mesuré sur 1 007 décisions prises dans l'application : au-dessus de 0,65, 113 noms proposés, 113 justes (0,60 :
+// 98,3 %) ; les petits visages (3e détection) : 28 sur 28. Un visage « à confirmer » dont le score atteint SEUIL_AUTO devient
+// « sûr », sauf si ce nom est déjà sûr sur la même photo (jamais deux fois la même personne d'office).
+export const SEUIL_AUTO = 0.65;
+function niveauxEffectifs(visages) {
+  const surs = new Set(visages.filter((v) => v.niveau === "sur" && v.auto).map((v) => v.auto));
+  const out = visages.map((v) => v.niveau);
+  [...visages.keys()].filter((k) => visages[k].niveau === "confirmer" && visages[k].auto && (visages[k].score ?? 0) >= SEUIL_AUTO)
+    .sort((a, b) => visages[b].score - visages[a].score)
+    .forEach((k) => { if (!surs.has(visages[k].auto)) { surs.add(visages[k].auto); out[k] = "sur"; } });
+  return out;
+}
+const visageDuJournal = (id, c, v, k, niveau = v.niveau) => {
   const d = decisionDe(id + "#" + k);
   return { id: id + "#" + k, c, b: v.b, nom: d ? d.nom : null, manuel: d ? 1 : 0,
-    auto: v.niveau === "sur" || v.niveau === "confirmer" ? v.auto : null,
-    niveau: v.niveau === "sur" ? 2 : v.niveau === "confirmer" ? 1 : 0, proba: v.score, top: v.top, etat: v.niveau, nouveau: true };
+    auto: niveau === "sur" || niveau === "confirmer" ? v.auto : null,
+    niveau: niveau === "sur" ? 2 : niveau === "confirmer" ? 1 : 0, proba: v.score, top: v.top, etat: niveau, nouveau: true };
 };
 function appliquerJournaux() {
   for (const [liste, v] of complementsPoses) { const i = liste.indexOf(v); if (i >= 0) liste.splice(i, 1); }
@@ -268,15 +281,16 @@ function appliquerJournaux() {
   for (const [id, a] of Object.entries(fusion.photos)) {
     const p = etat.parId.get(id);
     if (!p) continue;
+    const niveaux = niveauxEffectifs(a.visages);
     if (!parJournal(p)) {
       if (!a.complement) continue;
       const liste = etat.visages.get(p.c);
-      a.visages.forEach((v, k) => { const w = { ...visageDuJournal(id, p.c, v, k), complement: true }; liste.push(w); complementsPoses.push([liste, w]); });
+      a.visages.forEach((v, k) => { const w = { ...visageDuJournal(id, p.c, v, k, niveaux[k]), complement: true }; liste.push(w); complementsPoses.push([liste, w]); });
       continue;
     }
     const c = "n:" + id;
     p.c = c;
-    etat.visages.set(c, a.visages.map((v, k) => visageDuJournal(id, c, v, k)));
+    etat.visages.set(c, a.visages.map((v, k) => visageDuJournal(id, c, v, k, niveaux[k])));
   }
   appliquerAjouts();
   // visages du catalogue nommés ou corrigés depuis l'application (étape 7) : « cat:<identifiant du visage> ». Le nom
@@ -428,8 +442,10 @@ export function aConfirmer() {
     const p = etat.parId.get(id);
     if (!p || !parJournalOuComplement(p, a) || p.q) continue;
     const actuels = etat.visages.get(p.c) || [];
-    a.visages.forEach((v, k) => {
+    const niveaux = niveauxEffectifs(a.visages);
+    a.visages.forEach((v0, k) => {
       if (decisionDe(id + "#" + k)) return;
+      const v = niveaux[k] === v0.niveau ? v0 : { ...v0, niveau: niveaux[k] };   // nommé d'office au-dessus de SEUIL_AUTO
       // nom proposé recalculé (propositions.js, après « Mettre à jour la reconnaissance ») : il remplace celui de
       // l'analyse, en premier choix (audit n° 5 du 29/11 : l'onglet contredisait la visionneuse) ; retrouvé par son
       // identifiant (avec les visages en complément, la liste commence par ceux du catalogue)
