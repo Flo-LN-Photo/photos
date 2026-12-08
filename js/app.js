@@ -209,7 +209,8 @@ async function demarrer() {
   idees.reprendre();   // idée notée hors ligne lors d'une session précédente
   // reconnaissance des nouvelles photos : journaux des appareils, puis analyse de ce qui reste (jamais avant : des
   // photos déjà analysées par un autre appareil seraient refaites)
-  premierEcran.then(() => J.charger()).then(async () => {
+  // (avec les seuils de « nommé d'office » par personne, seuils/auto.json, 2026-12-08 ; sans eux : seuil commun)
+  premierEcran.then(() => Promise.all([J.charger(), J.chargerSeuils()])).then(async () => {
     journauxLus = true;
     J.appliquer(); donneesChangees(); rafraichirFond(); majConfirmer();
     if (ongletAvant === "confirmer" && ongletCourant === "photos" && $("#visionneuse").hidden) ouvrirOnglet("confirmer");
