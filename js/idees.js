@@ -124,10 +124,16 @@ async function sauver(ok) {
   }
 }
 
+// Idées traitées : retirées de la liste (2026-12-08, « une fois qu'une idée est appliquée, il faut la supprimer ») ;
+// elles restent dans les fichiers (historique lu sur le PC) et un lien permet de les revoir au besoin.
+let voirTraitees = false;
 function afficher() {
-  const l = toutes(), ouvertes = l.filter((i) => i.etat !== "traitee").length;
+  const tout = toutes(), ouvertes = tout.filter((i) => i.etat !== "traitee").length, traitees = tout.length - ouvertes;
+  const l = voirTraitees ? tout : tout.filter((i) => i.etat !== "traitee");
   $("#idees-liste").replaceChildren(
-    el("p", { class: "petit" }, l.length ? `${pluriel(ouvertes, "idée en attente", "idées en attente")}, ${pluriel(l.length - ouvertes, "traitée", "traitées")}.` : "Aucune idée pour le moment."),
+    el("p", { class: "petit" }, tout.length ? pluriel(ouvertes, "idée en attente", "idées en attente") + "." : "Aucune idée pour le moment.",
+      traitees ? el("button", { class: "lien", onclick: () => { voirTraitees = !voirTraitees; afficher(); } },
+        voirTraitees ? ` Cacher les ${pluriel(traitees, "traitée", "traitées")}` : ` Revoir les ${pluriel(traitees, "traitée", "traitées")}`) : null),
     ...l.map((i) => el("div", { class: "idee" + (i.etat === "traitee" ? " traitee" : "") },
       el("p", {}, i.texte),
       el("div", { class: "ligne-outils" },
