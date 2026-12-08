@@ -24,7 +24,7 @@ const LIBELLES = { __inconnu__: "Inconnu", __ignore__: "Pas un visage" };
 export function nombre() { return J.aConfirmer().length; }
 
 function vignette(id, b) {
-  const cv = el("canvas", { class: "visage-a-confirmer", width: 120, height: 120 });
+  const cv = el("canvas", { class: "visage-a-confirmer", width: 240, height: 240 });
   mini.adresse(id, "c800x800").then((u) => {
     if (!u) return;
     const img = new Image();
@@ -32,7 +32,7 @@ function vignette(id, b) {
     img.onload = () => {
       const W = img.naturalWidth, H = img.naturalHeight, [x, y, w, h] = b;
       const s = Math.max(w * W, h * H) * 1.6, cx = (x + w / 2) * W, cy = (y + h / 2) * H;
-      cv.getContext("2d").drawImage(img, cx - s / 2, cy - s / 2, s, s, 0, 0, 120, 120);
+      cv.getContext("2d").drawImage(img, cx - s / 2, cy - s / 2, s, s, 0, 0, 240, 240);
     };
     img.src = u;
   }).catch(() => { /* vignette indisponible : la carte reste utilisable */ });
