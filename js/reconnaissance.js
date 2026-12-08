@@ -220,7 +220,9 @@ export async function reclasser(visages, { soiree = [], progres = () => {}, arre
     // taille en pixels sur l'image réduite à 640 px (grand côté), comme à l'analyse (audit n° 11)
     const W = x.p.w || 640, H = x.p.h || 640, k640 = 640 / Math.max(W, H, 1);
     const d = decider(classement, Math.min(x.v.b[2] * W * k640, x.v.b[3] * H * k640));
-    const res = { cle: x.cle, nom: d.auto, niveau: NIVEAU[d.niveau] || 0, score: d.score, ancien: x.v.niveau };
+    // « inconnu » (ressemblance trop faible ou visage trop petit) : aucun nom proposé, sinon il serait pris pour un
+    // « à nommer » (niveau 0 avec un nom) et rangé dans « À confirmer » (bilan du 2026-12-08 : 8 700 petits visages)
+    const res = { cle: x.cle, nom: d.niveau === "inconnu" ? null : d.auto, niveau: NIVEAU[d.niveau] || 0, score: d.score, ancien: x.v.niveau };
     if (!parPhoto.has(x.p.id)) parPhoto.set(x.p.id, []);
     parPhoto.get(x.p.id).push(res);
   }
