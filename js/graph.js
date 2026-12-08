@@ -6,10 +6,20 @@ const attendre = (ms) => new Promise((r) => setTimeout(r, ms));
 const SURCHARGE = new Set([429, 503, 504]);   // à réessayer plus tard (Retry-After)
 // Compteurs pour les mesures du journal d'activité (2026-12-02 : attentes de 10 à 25 s sur le PC, cause à confirmer) :
 // refus « trop de demandes » de OneDrive et attente imposée la plus longue, coupures (pas de réponse), requêtes simultanées.
-export const statsReseau = { surcharges: 0, attenteMax: 0, coupures: 0, simultanees: 0, simultaneesMax: 0, parGenre: {} };
+// demandes : nombre de demandes faites à OneDrive (une demande groupée de 20 compte pour 20), pour savoir qui en fait trop.
+export const statsReseau = { surcharges: 0, attenteMax: 0, coupures: 0, simultanees: 0, simultaneesMax: 0, parGenre: {}, demandes: 0 };
+// Pause commune (2026-12-08 : au PC, « trop de demandes » de 12 h 53 à 13 h 05, attentes imposées jusqu'à 60 s, page
+// bloquée 41 s). Avant, seule la demande refusée attendait : les autres continuaient de partir, et Microsoft prolongeait
+// le blocage. Maintenant, au premier refus, plus rien ne part vers OneDrive avant la fin du délai indiqué
+// (Retry-After), comme Microsoft le recommande. derniereSurcharge sert au préchargement de fond, qui attend plus longtemps.
+let pauseJusqua = 0, derniere = 0;
+export const derniereSurcharge = () => derniere;
+const imposerPause = (s) => { derniere = Date.now(); pauseJusqua = Math.max(pauseJusqua, derniere + s * 1000); };
+async function respecterPause() { while (Date.now() < pauseJusqua) await attendre(pauseJusqua - Date.now()); }
 const noterSurcharge = (s, genre = "autre") => {
   statsReseau.surcharges++; statsReseau.attenteMax = Math.max(statsReseau.attenteMax, s);
   statsReseau.parGenre[genre] = (statsReseau.parGenre[genre] || 0) + 1;
+  imposerPause(s);
 };
 // genre d'une requête refusée, pour les mesures : écriture de fichier, liste, synchronisation, lot (aperçus…)
 const genreDe = (methode, url) => (url.includes("/$batch") ? "lot" : url.includes("/delta") ? "synchro"
@@ -30,6 +40,8 @@ export async function graph(chemin, options = {}) {
       corps = JSON.stringify(corps);
       entetes["Content-Type"] = "application/json";
     }
+    await respecterPause();
+    statsReseau.demandes += Array.isArray(options.body?.requests) ? options.body.requests.length : 1;
     let r;
     statsReseau.simultanees++;
     statsReseau.simultaneesMax = Math.max(statsReseau.simultaneesMax, statsReseau.simultanees);
@@ -43,8 +55,7 @@ export async function graph(chemin, options = {}) {
     if (r.status === 401 && essai === 0) { oublierAcces(); continue; }
     if (SURCHARGE.has(r.status) && essai < 5) {
       const s = Math.min(60, +(r.headers.get("Retry-After") || 3));
-      noterSurcharge(s, genreDe(methode, url));
-      await attendre(s * 1000);
+      noterSurcharge(s, genreDe(methode, url));   // pause commune : l'essai suivant attend dans respecterPause
       continue;
     }
     if (!r.ok) {
@@ -92,7 +103,8 @@ export async function lotRequetes(requetes, progres) {
         } else sorties[j] = { status: rep.status, body: rep.body };
       }
       indices = aRefaire;
-      if (indices.length) { noterSurcharge(Math.min(30, delai), "dans un lot"); await attendre(Math.min(30, delai) * 1000); }
+      // délai indiqué respecté en entier (avant : 30 s au plus, on redemandait trop tôt) ; pause commune à toute l'appli
+      if (indices.length) noterSurcharge(Math.min(60, delai), "dans un lot");
     }
     progres?.(Math.min(i + 20, requetes.length), requetes.length);
   }
