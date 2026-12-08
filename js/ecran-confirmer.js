@@ -37,7 +37,7 @@ function nomsConnus() {
 }
 
 async function decider(item, nom, carte) {
-  const cle = item.id + "#" + item.k;
+  const cle = item.cle || item.id + "#" + item.k;
   J.decider(cle, nom);
   noter("visage", `À confirmer : ${LIBELLES[nom] || nom} (proposé : ${item.v.auto || "?"})`, { photos: [item.id] });
   carte.remove();
