@@ -1,6 +1,7 @@
 // Adresses des miniatures fournies par OneDrive, demandées par lots de 20 et gardées en mémoire.
 // La résolution suit la taille des vignettes à l'écran (réglage petit / moyen / grand).
 import { lot } from "./graph.js";
+import * as G from "./graph.js";   // derniereSurcharge (lu par l'espace de noms : absent des doublures des tests)
 import * as cache from "./stockage.js";
 
 let tailleGrille = "c300x300_crop";
@@ -248,9 +249,13 @@ function chargerImage([id, u]) {
   });
 }
 
-// Plusieurs paquets à la fois (mesure du 2026-11-29 sur le vrai site : 2 s pour les adresses de 20 vignettes chez
-// OneDrive, 0,4 s pour les 20 images) : 3 en Wi-Fi, 1 en données mobiles.
+// Un paquet à la fois, avec une pause entre deux (2026-12-08). Avant : 3 paquets de 20 à la fois en Wi-Fi, soit jusqu'à
+// 4 000 demandes à OneDrive en quelques minutes à chaque ouverture ; ajoutées à la visionneuse et aux noms donnés,
+// OneDrive répondait « trop de demandes » et faisait attendre toute l'appli (au PC, de 12 h 53 à 13 h 05). Le
+// préchargement passe après tout le reste : il s'arrête 2 minutes après chaque « trop de demandes ».
+const FOND_ACTIFS = 1, FOND_ECART = 1500, FOND_REPOS_SURCHARGE = 120000;
 const dormir = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const surchargeRecente = () => Date.now() - (G.derniereSurcharge?.() || 0) < FOND_REPOS_SURCHARGE;
 let fondActifs = 0;
 // Pas de préchargement avant que le premier écran soit affiché (2026-12-01) : app.js donne le feu vert.
 let feuVert = false;
@@ -261,13 +266,12 @@ export function definirPause(f) { enPause = f; }
 function etapeFond() {
   clearTimeout(fondPause);
   if (!feuVert) return;
-  const voulu = mobile() ? 1 : 3;
-  while (fondActifs < voulu) { fondActifs++; ouvrier().finally(() => { fondActifs--; }); }
+  while (fondActifs < FOND_ACTIFS) { fondActifs++; ouvrier().finally(() => { fondActifs--; }); }
 }
 async function ouvrier() {
   for (;;) {
     // les vignettes visibles d'abord ; rien en arrière-plan
-    while (file.length || actifs || document.visibilityState !== "visible" || enPause()) {
+    while (file.length || actifs || document.visibilityState !== "visible" || enPause() || surchargeRecente()) {
       if (document.visibilityState !== "visible") return;   // reprise au retour au premier plan
       await dormir(1000);
     }
@@ -289,6 +293,7 @@ async function ouvrier() {
       if (reps.length && reps.every((r) => r === null)) pause = 30000;   // hors ligne ou OneDrive surchargé : on attend
     } catch { pause = 30000; }
     if (pause) { fondPos = 0; await dormir(pause); }   // les échecs sont repris depuis le début de l'ordre
+    else if (cles.length) await dormir(FOND_ECART);   // écart entre deux demandes à OneDrive (pas pour les adresses déjà connues)
   }
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && fondIds.length) etapeFond(); });
