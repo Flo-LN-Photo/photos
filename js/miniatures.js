@@ -6,6 +6,8 @@ import * as cache from "./stockage.js";
 
 let tailleGrille = "c300x300_crop";
 const urls = new Map();          // "taille|id" -> adresse
+// Grande image (visionneuse) ou miniature d'une taille donnée : "id|taille" -> adresse, et date de l'adresse
+const grandes = new Map(), datesGrandes = new Map();
 
 // Adresses des vignettes de la grille gardées sur l'appareil d'une ouverture à l'autre (2026-11-30 : au démarrage,
 // redemander à OneDrive les adresses du premier écran prenait environ 6 s). Avec l'ancienne adresse, l'image vient du
@@ -14,7 +16,11 @@ const urls = new Map();          // "taille|id" -> adresse
 // récentes, 7 jours au plus ; effacées avec le reste à la déconnexion.
 // Chaque adresse est datée du moment où OneDrive l'a donnée (audit S3 du 2026-12-02 : la date unique, réécrite à chaque
 // sauvegarde, rendait la limite de 7 jours sans effet).
-const GARDER = 4000, DUREE_GARDE = 7 * 86400e3;
+// Depuis le 2026-12-08 (« limiter encore les demandes ») : toutes les tailles sont gardées, pas seulement la grille
+// (visages des fiches en 800 et 1 600 px, avatars, carte), ainsi que les grandes images (visionneuse, « À confirmer »),
+// qui étaient oubliées au bout d'une heure ; 30 000 et 15 000 adresses au plus (≈ 15 Mo sur l'appareil). Une adresse
+// périmée est repérée au chargement de l'image (grille, visionneuse, visages : memoire-visages.js) et redemandée.
+const GARDER = 30000, GARDER_GRANDES = 15000, DUREE_GARDE = 7 * 86400e3;
 const dates = new Map();         // "taille|id" -> date de l'adresse
 let disqueLu = false, aSauver = false;
 const disque = cache.lire("vignettes").then((d) => {
@@ -22,12 +28,16 @@ const disque = cache.lire("vignettes").then((d) => {
   for (const [k, u, t = d.t] of d.urls || []) {
     if (Date.now() - t < DUREE_GARDE && !urls.has(k)) { urls.set(k, u); dates.set(k, t); }
   }
+  for (const [k, u, t] of d.grandes || []) {
+    if (Date.now() - t < DUREE_GARDE && !grandes.has(k)) { grandes.set(k, u); datesGrandes.set(k, t); }
+  }
 }).catch(() => {}).finally(() => { disqueLu = true; });
 setInterval(() => {
   if (!aSauver) return;
   aSauver = false;
-  const l = [...urls].filter(([k, u]) => u && GRILLE.test(k)).slice(-GARDER).map(([k, u]) => [k, u, dates.get(k) || Date.now()]);
-  cache.ecrire("vignettes", { t: Date.now(), urls: l }).catch(() => {});
+  const l = [...urls].filter(([, u]) => u).slice(-GARDER).map(([k, u]) => [k, u, dates.get(k) || Date.now()]);
+  const g = [...grandes].slice(-GARDER_GRANDES).map(([k, u]) => [k, u, datesGrandes.get(k) || Date.now()]);
+  cache.ecrire("vignettes", { t: Date.now(), urls: l, grandes: g }).catch(() => {});
 }, 20000);
 const attente = new Map();       // "taille|id" -> [rappels]
 let file = [];                   // clés à demander, les plus prioritaires en dernier
@@ -92,8 +102,7 @@ function fournir(cle, url) {
   cb?.forEach((f) => f(url));
 }
 
-// Grande image (visionneuse) ou miniature d'une taille donnée.
-const grandes = new Map();
+const noterGrande = (cle, url) => { grandes.set(cle, url); datesGrandes.set(cle, Date.now()); aSauver = true; };
 const grandesEnCours = new Map();   // demandes en cours : une même adresse n'est jamais demandée deux fois à la fois
 // Demandes rapprochées regroupées (2026-12-02 : l'onglet « À confirmer », les Groupes ou les doublons demandaient
 // jusqu'à 200 adresses séparées en même temps ; OneDrive répondait « trop de demandes » et faisait attendre tout le reste,
@@ -122,12 +131,13 @@ function demanderGroupe(id, taille) {
 }
 export async function adresse(id, taille = "c1600x1600", { prioritaire = false } = {}) {
   const cle = id + "|" + taille;
+  if (!disqueLu) await disque;   // adresses gardées des ouvertures précédentes
   if (grandes.has(cle)) return grandes.get(cle);
   if (grandesEnCours.has(cle)) return grandesEnCours.get(cle);
   const demande = prioritaire ? lot([`/me/drive/items/${id}/thumbnails?select=${taille}`]).then(([r]) => r) : demanderGroupe(id, taille);
   const p = demande.then((r) => {
     const url = r?.value?.[0]?.[taille]?.url || "";
-    if (url) grandes.set(cle, url);   // pas de mémoire des échecs ni des miniatures pas encore prêtes : redemandées
+    if (url) noterGrande(cle, url);   // pas de mémoire des échecs ni des miniatures pas encore prêtes : redemandées
     return url;
   }).finally(() => grandesEnCours.delete(cle));
   grandesEnCours.set(cle, p);
@@ -145,7 +155,7 @@ export function adresses(ids, taille = "c1600x1600") {
   for (let i = 0; i < manquent.length; i += 20) {
     const part = manquent.slice(i, i + 20);
     const p = precedent.catch(() => {}).then(() => lot(part.map((id) => `/me/drive/items/${id}/thumbnails?select=${taille}`))).then((reps) => {
-      reps.forEach((r, k) => { const u = r?.value?.[0]?.[taille]?.url; if (u) grandes.set(part[k] + "|" + taille, u); });
+      reps.forEach((r, k) => { const u = r?.value?.[0]?.[taille]?.url; if (u) noterGrande(part[k] + "|" + taille, u); });
     }).catch(() => {});
     precedent = p;
     paquets.push(p);
@@ -158,14 +168,25 @@ export function adresses(ids, taille = "c1600x1600") {
 export function oublier(id, taille) {
   urls.delete(cleDe(id, taille));
   dates.delete(cleDe(id, taille));
-  if (taille) grandes.delete(id + "|" + taille);
+  if (taille) { grandes.delete(id + "|" + taille); datesGrandes.delete(id + "|" + taille); }
   aSauver = true;
 }
 // Photo modifiée (tournée sur un autre appareil…) : toutes ses adresses, toutes tailles (audit S3 du 2026-12-02)
 export function oublierPhoto(id) {
   for (const k of [...urls.keys()]) if (k.endsWith("|" + id)) { urls.delete(k); dates.delete(k); }
-  for (const k of [...grandes.keys()]) if (k.startsWith(id + "|")) grandes.delete(k);
+  for (const k of [...grandes.keys()]) if (k.startsWith(id + "|")) { grandes.delete(k); datesGrandes.delete(k); }
   aSauver = true;
+}
+// Contenu d'un aperçu (analyse des visages) : adresse périmée → une nouvelle adresse, une fois.
+export async function telecharger(id, taille = "c1600x1600") {
+  for (let essai = 0; essai < 2; essai++) {
+    const u = await adresse(id, taille);
+    if (!u) return null;
+    const r = await fetch(u).catch(() => null);
+    if (r?.ok) return r.blob();
+    oublier(id, taille);
+  }
+  return null;
 }
 // Images de la grille déjà chargées sans erreur (préchargement ou affichage) : affichables d'emblée.
 const chargees = new Set();
@@ -175,9 +196,13 @@ export const noterChargee = (u) => { if (chargees.size > 20000) chargees.clear()
 // Adresse de la grande image déjà connue (préchargée), sans rien demander.
 export const adresseConnue = (id, taille = "c1600x1600") => grandes.get(id + "|" + taille) || null;
 
-// Les adresses OneDrive expirent : on les oublie au bout d'une heure.
-// Les vignettes de la grille, elles, sont gardées (voir plus haut) : une adresse périmée est repérée et remplacée.
-setInterval(() => { grandes.clear(); }, 60 * 60 * 1000);
+// Les adresses OneDrive expirent : celles de plus de 7 jours sont oubliées (avant le 2026-12-08 : toutes les grandes au
+// bout d'une heure ; une adresse périmée plus tôt est repérée au chargement et remplacée).
+setInterval(() => {
+  const limite = Date.now() - DUREE_GARDE;
+  for (const [k, t] of datesGrandes) if (t < limite) { grandes.delete(k); datesGrandes.delete(k); aSauver = true; }
+  for (const [k, t] of dates) if (t < limite) { urls.delete(k); dates.delete(k); aSauver = true; }
+}, 60 * 60 * 1000);
 
 // ------------------------------------------------------------------ préchargement des vignettes de la grille
 // Demande du 2026-11-29 (au téléphone « je n'arrive pas à voir certaines photos ») : précharger les vignettes
