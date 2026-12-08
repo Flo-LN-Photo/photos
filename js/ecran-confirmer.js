@@ -1,7 +1,7 @@
 // Écran « À confirmer » : visages des nouvelles photos que l'outil n'a pas nommés seul. Un geste par visage :
 // l'un des noms proposés, un autre nom, « Inconnu » ou « Pas un visage » (étiquettes de « Qui est-ce »).
 import * as J from "./journal.js";
-import * as mini from "./miniatures.js";
+import * as memoire from "./memoire-visages.js";
 import { etat } from "./donnees.js";
 import { noter } from "./activite.js";
 
@@ -25,17 +25,8 @@ export function nombre() { return J.aConfirmer().length; }
 
 function vignette(id, b) {
   const cv = el("canvas", { class: "visage-a-confirmer", width: 240, height: 240 });
-  mini.adresse(id, "c800x800").then((u) => {
-    if (!u) return;
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => {
-      const W = img.naturalWidth, H = img.naturalHeight, [x, y, w, h] = b;
-      const s = Math.max(w * W, h * H) * 1.6, cx = (x + w / 2) * W, cy = (y + h / 2) * H;
-      cv.getContext("2d").drawImage(img, cx - s / 2, cy - s / 2, s, s, 0, 0, 240, 240);
-    };
-    img.src = u;
-  }).catch(() => { /* vignette indisponible : la carte reste utilisable */ });
+  // visage gardé sur l'appareil (memoire-visages.js) ; vignette indisponible : la carte reste utilisable
+  memoire.dessiner(cv, { id, b, taille: "c800x800", marge: 1.6 }).catch(() => {});
   return cv;
 }
 
