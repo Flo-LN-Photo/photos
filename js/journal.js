@@ -248,6 +248,7 @@ export function appliquer() {
   annulerPromotions();
   appliquerJournaux();
   appliquerRotations();
+  masquerSousAjouts();
   P.appliquer();   // noms proposés recalculés (propositions.js)
   N.appliquer();   // renommages et réunions de noms (noms.js)
   promouvoir();    // nommés d'office au-dessus du seuil de la personne, sur les noms définitifs
@@ -423,6 +424,26 @@ function appliquerAjouts() {
     ajoutsPoses.push([liste, v]);
   }
 }
+// Cadre tracé à la main sur un visage déjà repéré (bilan du 2026-12-08 : une quarantaine de visages des passages du PC,
+// affichés deux fois) : le visage repéré, s'il n'a pas reçu de nom, est masqué comme un doublon (le cadre tracé porte le
+// nom). Même règle que scripts\detecter_petits.py nouveau() : centre dans le cadre tracé agrandi d'un quart. Appelé après
+// appliquerRotations (cadres dans le même sens) ; les visages masqués au passage précédent sont d'abord remis.
+let masquesSousAjout = [];
+export const centreDans = (a, b, m = 0.25) => {
+  const cx = a[0] + a[2] / 2, cy = a[1] + a[3] / 2, [x, y, w, h] = b;
+  return x - m * w <= cx && cx <= x + w * (1 + m) && y - m * h <= cy && cy <= y + h * (1 + m);
+};
+function masquerSousAjouts() {
+  for (const v of masquesSousAjout) if (v.sousAjout) { v.doublon = v.doublonAvant; delete v.doublonAvant; delete v.sousAjout; }
+  masquesSousAjout = [];
+  for (const [liste, aj] of ajoutsPoses) {
+    for (const v of liste) {
+      if (v === aj || v.ajout || v.nom || v.doublon || !Array.isArray(v.b) || !centreDans(v.b, aj.b)) continue;
+      v.doublonAvant = v.doublon; v.doublon = 1; v.sousAjout = true;
+      masquesSousAjout.push(v);
+    }
+  }
+}
 
 // ------------------------------------------------------------------ apprentissage (demande du 2026-11-29)
 // Les noms donnés dans l'application deviennent des exemples pour la reconnaissance, comme ceux du catalogue :
@@ -503,6 +524,7 @@ export function aConfirmer() {
       // l'analyse, en premier choix (audit n° 5 du 29/11 : l'onglet contredisait la visionneuse) ; retrouvé par son
       // identifiant (avec les visages en complément, la liste commence par ceux du catalogue)
       const ev = actuels.find((x) => x.id === id + "#" + k);
+      if (ev?.sousAjout) return;   // sous un cadre tracé à la main : doublon masqué
       let w = v;
       if (ev?.recalcule) {
         const niveau = ev.niveau === 2 ? "sur" : ev.niveau === 1 ? "confirmer" : ev.auto ? "a_nommer" : "inconnu";
