@@ -8,6 +8,7 @@
 import * as J from "./journal.js";
 import * as N from "./noms.js";
 import * as mini from "./miniatures.js";
+import * as memoire from "./memoire-visages.js";
 import { lireJsonAppli } from "./graph.js";
 import * as nommer from "./ecran-nommer.js";
 import { etat } from "./donnees.js";
@@ -44,17 +45,9 @@ function visagesDe(nom) {
 function vignette(x) {
   const cv = el("canvas", { width: 240, height: 240 });
   const taille = Math.max(x.v.b[2], x.v.b[3]) < 0.12 ? "c1600x1600" : "c800x800";   // petit visage : image plus grande
-  cv._dessiner = () => mini.demander(x.p.id, (u) => {
-    if (!u) return;
-    const img = new Image();
-    img.referrerPolicy = "no-referrer";
-    img.onload = () => {
-      const W = img.naturalWidth, H = img.naturalHeight, [bx, by, bw, bh] = x.v.b;
-      const s = Math.max(bw * W, bh * H) * 1.35, cx = (bx + bw / 2) * W, cy = (by + bh / 2) * H;
-      cv.getContext("2d").drawImage(img, cx - s / 2, cy - s / 2, s, s, 0, 0, 240, 240);
-    };
-    img.src = u;
-  }, taille);
+  // visage gardé sur l'appareil (memoire-visages.js) ; sinon adresse demandée avec les vignettes (lots de 20)
+  cv._dessiner = () => memoire.dessiner(cv, { id: x.p.id, b: x.v.b, taille, marge: 1.35,
+    adresse: (i, t) => new Promise((ok) => mini.demander(i, (u) => ok(u || ""), t)) }).catch(() => {});
   return cv;
 }
 // Loupe en haut à gauche d'un visage (2026-12-02, groupes et fiche Personne) : la photo entière en grand, pour vérifier ;
@@ -139,10 +132,15 @@ async function basculerRecherche(nom) {
   message(arreter ? `${nom} ne sera plus proposé automatiquement.` : `${nom} sera de nouveau proposé.`, null, null, 4000);
 }
 
+// La galerie reste au même endroit quand elle est redessinée (demande du 2026-12-08 : en refermant une photo ouverte
+// pour voir le contexte d'un visage, on revenait en haut ; un nom donné ou une synchronisation pendant que la photo
+// était ouverte redessinait la galerie et la remettait en haut).
 export function rafraichir() {
+  const z = $("#vue-personnes"), haut = z.scrollTop;
   if (etatFiche) { const { montres } = etatFiche; ouvrir(etatFiche.nom); etatFiche.montres = montres; afficher(); }
   else if (etatGroupes) afficherGroupes();
   else if (etatVerif) afficherVerif();
+  z.scrollTop = haut;
 }
 
 async function enregistrer(texte, annulation) {
