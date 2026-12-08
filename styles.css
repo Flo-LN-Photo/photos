@@ -209,7 +209,9 @@ select { width: 100%; }
   #visionneuse .tete button.icone { min-width: 38px; padding: 6px 4px; }
   #vis-titre { padding: 0 4px; font-size: 14px; }
 }
-#vis-cadre { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; }
+/* overflow: hidden (2026-12-08) : une photo agrandie (zoom) reste dans sa zone et ne recouvre plus la barre d'outils ni
+   les informations ; en plein écran la zone fait tout l'écran */
+#vis-cadre { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 #vis-img { max-width: 100%; max-height: 100%; display: block; }
 #vis-visages { position: absolute; pointer-events: none; }
 .cadre { position: absolute; border: 2px solid var(--cadre); border-radius: 4px; }
@@ -351,6 +353,11 @@ button.danger { background: #c62828; border-color: #c62828; color: #fff; }
 .panneau .corps { flex: 1; overflow-y: auto; padding: 0 16px 16px; display: flex; flex-direction: column; gap: 10px; }
 .panneau textarea, .panneau input[type="text"] { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--trait); border-radius: 10px; padding: 10px; width: 100%; box-sizing: border-box; }
 .panneau label input[type="text"] { width: 12em; padding: 6px 8px; }
+/* champ de la boîte à idées (2026-12-08 : « vraiment pas adapté au téléphone : trop petit ») : toute la largeur, haut,
+   texte lisible ; il grandit encore avec le texte (champ-auto dans idees.js) */
+#idee-texte { display: block; width: 100%; box-sizing: border-box; min-height: 9em; font: inherit; font-size: 16px; line-height: 1.4;
+  padding: 10px 12px; border-radius: 10px; resize: vertical; }
+@media (max-width: 599px) { #idee-texte { min-height: 34vh; } }
 .idee { background: var(--surface); border: 1px solid var(--trait); border-radius: 12px; padding: 10px 12px; }
 .idee.traitee { opacity: .65; }
 .idee p { margin: 0 0 6px; white-space: pre-wrap; }
