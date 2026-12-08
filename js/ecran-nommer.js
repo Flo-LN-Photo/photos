@@ -5,7 +5,7 @@
 // « cat:<identifiant du visage dans le catalogue> » pour un visage du catalogue. Elle s'applique aussitôt sur tous les
 // appareils et sera reprise dans la base au prochain export (scripts/exporter.py). Annuler = décision vide, plus récente.
 import * as J from "./journal.js";
-import * as mini from "./miniatures.js";
+import * as memoire from "./memoire-visages.js";
 import { etat } from "./donnees.js";
 import { $, el } from "./outils.js";
 import { noter } from "./activite.js";
@@ -23,16 +23,7 @@ function nomsConnus() {
 
 function vignette(p, b) {
   const cv = el("canvas", { class: "visage-a-confirmer", width: 240, height: 240 });
-  mini.adresse(p.id, "c800x800").then((u) => {
-    if (!u) return;
-    const img = new Image();
-    img.onload = () => {
-      const W = img.naturalWidth, H = img.naturalHeight, [x, y, w, h] = b;
-      const s = Math.max(w * W, h * H) * 1.6, cx = (x + w / 2) * W, cy = (y + h / 2) * H;
-      cv.getContext("2d").drawImage(img, cx - s / 2, cy - s / 2, s, s, 0, 0, 240, 240);
-    };
-    img.src = u;
-  }).catch(() => {});
+  memoire.dessiner(cv, { id: p.id, b, taille: "c800x800", marge: 1.6 }).catch(() => {});   // visage gardé sur l'appareil
   return cv;
 }
 
