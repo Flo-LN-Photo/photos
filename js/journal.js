@@ -62,13 +62,17 @@ function fusionnerDans(dest, j) {
 // Audit I2 (2026-11-29) : une décision « photo#n » note la date de l'analyse sur laquelle elle a été prise (« a ») ; si
 // deux appareils ont analysé la même photo, l'analyse à laquelle se rapportent des décisions est gardée (sinon le
 // numéro n pourrait désigner un autre visage dans l'autre analyse).
+// 2026-12-08 : une analyse AVEC visages passe devant une analyse sans visage de la même photo (petits visages trouvés
+// ensuite sur le PC, scripts\detecter_petits.py --recentes) ; aucune décision ne peut viser une analyse vide.
+const vide = (p) => !p.visages?.length;
+export function preferee(p, q) { return !q || (vide(q) && !vide(p)) || (vide(q) === vide(p) && p.date < q.date); }
 function fusionner() {
   const photos = {}, decisions = {}, toutes = {};
   for (const j of [mien, ...autres]) {
     for (const [id, p] of Object.entries(j.photos || {})) {
       if (!valide(p)) continue;
       (toutes[id] ||= []).push(p);
-      if (!photos[id] || p.date < photos[id].date) photos[id] = p;
+      if (preferee(p, photos[id])) photos[id] = p;
     }
     for (const [cle, d] of Object.entries(j.decisions || {})) if (!decisions[cle] || d.date > decisions[cle].date) decisions[cle] = d;
   }
