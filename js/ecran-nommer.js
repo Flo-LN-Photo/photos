@@ -29,7 +29,7 @@ function vignette(p, b) {
 
 async function decider(v, nom, texte) {
   const cle = cleDe(v);
-  const photo = photoOuverte?.id || (v.nouveau ? String(v.id).split("#")[0] : null);
+  const photo = photoOuverte?.id || (v.nouveau ? J.photoDe(String(v.id).split("#")[0]) : null);
   const ancienne = J.decisionBrute(cle);   // « Annuler » la rétablit
   J.decider(cle, nom);
   noter("visage", `Visionneuse : ${texte} (avant : ${v.nom || (v.auto ? v.auto + " proposé" : "sans nom")} ; ${v.ajout ? "visage ajouté à la main" : v.nouveau ? "photo récente" : "catalogue, visage " + v.id})`,
