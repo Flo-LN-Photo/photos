@@ -5,6 +5,7 @@ import { etat, charger, synchroniser, derniereSynchroInfo, telechargerBase, reti
 import { mettreALaCorbeille, restaurer } from "./suppression.js";
 import { deriver, filtrer, criteresVides, categories, comptesPersonnes, comptesFiltres, nomsDe, invalider } from "./filtres.js";
 import * as mini from "./miniatures.js";
+import * as memoire from "./memoire-visages.js";
 import * as rot from "./rotation.js";
 import { graph, statsReseau as graphStats } from "./graph.js";
 import * as cache from "./stockage.js";
@@ -427,7 +428,7 @@ ecranConfirmer.installer({
     const photos = ids.map((i) => etat.parId.get(i)).filter(Boolean);
     const k = photos.findIndex((p) => p.id === id);
     if (k < 0) { message("Cette photo n'est plus dans OneDrive."); return; }
-    vliste = photos; visSource = "confirmer";
+    vliste = photos; visSource = "confirmer"; hautAvantPhoto = $("#vue-confirmer").scrollTop;
     ouvrir(k, 0, true);
   },
   // après chaque choix : « Annuler » (la décision annulée est elle-même enregistrée, plus récente)
@@ -517,7 +518,7 @@ async function uneSynchro(signaler) {
   try {
     const n = await synchroniser();
     const { nouvelles, modifiees = [] } = derniereSynchroInfo();
-    for (const id of modifiees) mini.oublierPhoto(id);   // photo tournée ou retouchée ailleurs : nouveaux aperçus (audit S3)
+    for (const id of modifiees) { mini.oublierPhoto(id); memoire.oublierPhoto(id).catch(() => {}); }   // photo tournée ou retouchée ailleurs : nouveaux aperçus (audit S3)
     if (n) {
       donneesChangees(); rafraichirFond(); analyseFond();
       noter("synchronisation", `${nf.format(n)} changement${n > 1 ? "s" : ""} reçu${n > 1 ? "s" : ""} de OneDrive` + (nouvelles ? ` (${nf.format(nouvelles)} nouvelle${nouvelles > 1 ? "s" : ""} photo${nouvelles > 1 ? "s" : ""} ou vidéo${nouvelles > 1 ? "s" : ""})` : ""));
@@ -1692,7 +1693,7 @@ fiche.installer({ message, confirmer,
   voirPhotos: (n) => { criteres.noms = [n]; rafraichir(); versPhotos(); },
   // photo entière ouverte depuis « Noms à vérifier » (2026-12-02, comme « À confirmer ») : par-dessus l'onglet, qui
   // reste affiché à la fermeture ; ‹ › parcourent les photos de la liste
-  ouvrirPhotos: (photos, i) => { vliste = photos; visSource = "personnes"; ouvrir(i, 0, true); },
+  ouvrirPhotos: (photos, i) => { vliste = photos; visSource = "personnes"; hautAvantPhoto = $("#vue-personnes").scrollTop; ouvrir(i, 0, true); },
   retourListe: () => vuePersonnes() });
 function vuePersonnes() {
   if (fiche.ouverte()) { fiche.rafraichir(); return; }
@@ -1730,17 +1731,9 @@ function meilleurVisage(nom) {
 function avatar(nom, canvas) {
   const m = meilleurVisage(nom);
   if (!m) return;
-  mini.demander(m.p.id, (u) => {
-    if (!u) return;
-    const img = new Image();
-    img.referrerPolicy = "no-referrer";
-    img.onload = () => {
-      const W = img.naturalWidth, H = img.naturalHeight, [x, y, w, h] = m.v.b;
-      const s = Math.max(w * W, h * H) * 1.3, cx = (x + w / 2) * W, cy = (y + h / 2) * H;
-      canvas.getContext("2d").drawImage(img, cx - s / 2, cy - s / 2, s, s, 0, 0, 96, 96);
-    };
-    img.src = u;
-  }, "c800x800");
+  // visage gardé sur l'appareil (memoire-visages.js, 2026-12-08) : la liste des personnes ne redemande plus rien
+  memoire.dessiner(canvas, { id: m.p.id, b: m.v.b, taille: "c800x800", marge: 1.3,
+    adresse: (i, t) => new Promise((ok) => mini.demander(i, (u) => ok(u || ""), t)) }).catch(() => {});
 }
 
 function vueEvenements() {
@@ -1758,6 +1751,9 @@ function vueEvenements() {
 // cadres : option « visages à nommer ou à confirmer » (décochée au départ, demande du 2026-11-29) ; les visages nommés
 // ne s'encadrent qu'au survol (ou à l'appui) de leur nom sous la photo
 let courant = -1, courantId = null, cadres = false, vliste = [], visSource = "grille", zoomPhoto = null;
+// position de la galerie de visages (fiche, groupes) ou de « À confirmer » quand une photo y est ouverte : remise à la
+// fermeture de la photo (demande du 2026-12-08)
+let hautAvantPhoto = null;
 const nommerOuvert = () => $("#nommer").open;
 // Ouvre la visionneuse sur une liste donnée (album) ; ouvrir(i) seul = la grille.
 function ouvrirDans(photos, i) { vliste = photos; visSource = "album"; ouvrir(i, 0, true); }
@@ -2090,6 +2086,12 @@ function fermer() {
   zoom.remettre(); zoomPhoto = null;
   precharger([]);   // visionneuse fermée : préchargements abandonnés, images libérées
   if (visSource === "album") albums.apresVisionneuse();
+  if ((visSource === "personnes" || visSource === "confirmer") && hautAvantPhoto !== null) {
+    const z = $(visSource === "personnes" ? "#vue-personnes" : "#vue-confirmer"), haut = hautAvantPhoto;
+    hautAvantPhoto = null;
+    z.scrollTop = haut;
+    requestAnimationFrame(() => { z.scrollTop = haut; });   // après une éventuelle mise en page (sortie du plein écran)
+  }
 }
 // Visionneuse, filtres, menu, sélection et onglets autres que Photos occupent une entrée d'historique : le bouton
 // « retour » d'Android les ferme au lieu de quitter l'application ; les boutons de fermeture reviennent aussi en arrière.
@@ -2336,7 +2338,7 @@ async function enregistrerTour(p, k, annulation = false, paysageAvant = null) {
     const total = rot.quartsEntre(o0, r.nouvelle);
     J.deciderRotation(p.id, total ?? J.rotationDe(p.id) + k, o0);
     if (k % 2) [p.w, p.h] = [p.h, p.w];
-    for (const t of [undefined, "c1600x1600", "c800x800"]) mini.oublier(p.id, t);   // aperçus refaits par OneDrive
+    mini.oublierPhoto(p.id); memoire.oublierPhoto(p.id).catch(() => {});   // aperçus refaits par OneDrive, toutes tailles
     J.appliquer(); donneesChangees(); rafraichirFond();
     noter("rotation", `${annulation ? "Rotation annulée" : "Photo tournée"} : ${p.nom} (${k * 90}° ; orientation ${r.ancienne} → ${r.nouvelle})`, { photos: [p.id] });
     message(annulation ? "Rotation annulée." : "Photo tournée, enregistrée dans OneDrive.", annulation ? null : "Annuler",
