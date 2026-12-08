@@ -1803,7 +1803,7 @@ async function ouvrir(i, sens = 0, garderListe = false) {
   const vis = typeof p.c === "string" || p.c >= 0 ? etat.visages.get(p.c) || [] : [];
   // cadres : nom donné (trait plein), proposé (pointillés, « ? » : sûr ; « ?? » : à confirmer) ; toucher un cadre pour
   // nommer ou corriger le visage (étape 7)
-  if (zoomPhoto !== p.id) { zoom.remettre(); zoomPhoto = p.id; }
+  if (zoomPhoto !== p.id) { zoom.remettre(); zoomPhoto = p.id; hd.clear(); }
   $("#vis-visages").replaceChildren(...vis.filter((v) => (!v.doublon || v.nom) && v.nom !== "__ignore__").map((v) => {
     const nom = v.nom && !etat.speciaux.has(v.nom) ? v.nom : (!v.nom && v.auto && v.niveau >= 1 && criteres.auto !== "aucun" && !etat.speciaux.has(v.auto)) ? v.auto : null;
     const auto = !v.nom && nom;
@@ -2012,13 +2012,41 @@ let attenteGrande = null;   // écouteur « grande image arrivée » de la photo
 function formeAttente(img, p) {
   const r = p && p.w > 0 && p.h > 0 ? p.w / p.h : 0;
   const zone = $("#vis-cadre");
-  if (!r || !zone.clientWidth || !zone.clientHeight) { Object.assign(img.style, { width: "", height: "", objectFit: "" }); img.classList.remove("attente"); return; }
+  if (!r || !zone.clientWidth || !zone.clientHeight) { Object.assign(img.style, { width: "", height: "", objectFit: "" }); img.classList.remove("attente"); ajusterImage(); return; }
   const W = zone.clientWidth, H = zone.clientHeight;
   const w = Math.min(W, H * r), h = w / r;
   Object.assign(img.style, { width: Math.round(w) + "px", height: Math.round(h) + "px", objectFit: "cover" });
   img.classList.add("attente");
 }
+// Photo affichée à la plus grande taille possible (2026-12-08, « les photos se mettent-elles toujours à la taille
+// maximale ? ») : sans cela, l'image gardait sa taille propre (aperçu de 1 600 px au plus, ou moins pour une petite photo)
+// et restait plus petite que la place sur un grand écran ou en plein écran. Les cadres des visages suivent (offset*).
+function ajusterImage() {
+  const img = $("#vis-img"), zone = $("#vis-cadre");
+  if (img.hidden || img.classList.contains("attente")) return;
+  const W = img.naturalWidth, H = img.naturalHeight, ZW = zone.clientWidth, ZH = zone.clientHeight;
+  if (!W || !H || !ZW || !ZH) return;
+  const k = Math.min(ZW / W, ZH / H);
+  Object.assign(img.style, { width: Math.floor(W * k) + "px", height: Math.floor(H * k) + "px", objectFit: "" });
+}
+// Haute définition au zoom (2026-12-08) : aperçu de 4 096 px de la photo affichée, chargé à part puis mis à la place de
+// l'aperçu de 1 600 px (même forme : rien ne bouge) ; une fois par photo et par ouverture.
+const hd = new Set();
+zoom.siAgrandie(async () => {
+  const id = courantId, p = id && etat.parId.get(id), img = $("#vis-img");
+  if (!p || p.ty !== "i" || hd.has(id)) return;
+  hd.add(id);
+  try {
+    const u = await mini.adresse(id, "c4096x4096", { prioritaire: true });
+    if (!u || courantId !== id) return;
+    const pre = new Image();
+    pre.referrerPolicy = "no-referrer";
+    pre.onload = () => { if (courantId === id && !img.hidden) img.src = u; };
+    pre.src = u;
+  } catch (e) { console.warn("haute définition", e); hd.delete(id); }
+});
 function placerCadres() {
+  ajusterImage();
   const img = $("#vis-img"), o = $("#vis-visages");
   Object.assign(o.style, { left: img.offsetLeft + "px", top: img.offsetTop + "px", width: img.offsetWidth + "px", height: img.offsetHeight + "px" });
 }

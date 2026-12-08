@@ -9,6 +9,10 @@ let pince = null, glisse = null, dernierToucher = 0;
 
 export const actif = () => s > 1.01;
 export function remettre() { s = 1; tx = 0; ty = 0; pointeurs.clear(); pince = glisse = null; appliquer(); }
+// Appelé une fois par agrandissement au-delà de ×1,3 (2026-12-08) : l'application charge alors la photo en haute
+// définition, l'aperçu de 1 600 px devenant flou quand on zoome.
+let quandAgrandie = () => {}, signale = false;
+export function siAgrandie(f) { quandAgrandie = f; }
 
 function borner() {
   if (s <= 1) { s = 1; tx = 0; ty = 0; return; }
@@ -23,6 +27,8 @@ function appliquer() {
   img.style.transform = t;
   cadres.style.transform = t;
   img.style.touchAction = "none";
+  if (s > 1.3 && !signale) { signale = true; quandAgrandie(); }
+  if (s <= 1.01) signale = false;
 }
 // zoom autour d'un point de l'écran (x, y) : ce point reste sous le doigt
 function zoomer(nouveau, x, y) {
