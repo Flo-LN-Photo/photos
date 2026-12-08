@@ -242,9 +242,9 @@ export async function reclasser(visages, { soiree = [], progres = () => {}, arre
 // undefined : modèles pas chargés ou miniature indisponible (on réessaiera).
 export async function empreinteCadre(p, b) {
   if (!arcface) return undefined;
-  const url = await mini.adresse(p.id, "c1600x1600");
-  if (!url) return undefined;
-  const img = await V.pixels(await (await fetch(url)).blob());
+  const contenu = await mini.telecharger(p.id, "c1600x1600");   // adresse gardée périmée : une nouvelle (2026-12-08)
+  if (!contenu) return undefined;
+  const img = await V.pixels(contenu);
   const W = img.width, H = img.height;
   const cx = (b[0] + b[2] / 2) * W, cy = (b[1] + b[3] / 2) * H, cote = Math.max(b[2] * W, b[3] * H) * 2.2;
   const x0 = Math.max(0, Math.round(cx - cote / 2)), y0 = Math.max(0, Math.round(cy - cote / 2));
@@ -394,10 +394,9 @@ export function enBase64(f32) {
 }
 
 export async function analyser(p) {
-  const url = await mini.adresse(p.id, "c1600x1600");
-  if (!url) throw new Error("pas de miniature");
+  const blob = await mini.telecharger(p.id, "c1600x1600");   // adresse gardée périmée : une nouvelle (2026-12-08)
+  if (!blob) throw new Error("pas de miniature");
   if (!refs) await preparerReferences();   // fil de calcul perdu à la photo précédente
-  const blob = await (await fetch(url)).blob();
   const img = await imageReduite(blob);   // décodage et réduction dans le fil de calcul
   const W = img.width, H = img.height;
   const visages = await V.reconnaitre(img, executer);
