@@ -64,7 +64,19 @@ async function demarrer() {
   if (pont && nomAppareil() === LIBELLE_DEFAUT) nommerAppareil(LIBELLE_DEFAUT + " (analyse de fond)");
   const pasConnecte = await connexion();
   if (pasConnecte) { fin({ etat: "connexion", message: pasConnecte }); return; }
+  // Même verrou que l'analyse de l'application (app.js) : l'appli Photos affichée dans l'appli Android partage cet
+  // appareil ; le 2026-12-07, les deux analysaient les mêmes 107 photos en même temps (OneDrive « trop de demandes »).
+  // Analyse déjà en cours dans l'application : rien ici ; sinon l'application attend la fin de celle-ci.
+  if (!navigator.locks?.request) { await travail(); return; }
+  const libre = await navigator.locks.request("pf-analyse-visages", { ifAvailable: true }, async (v) => {
+    if (!v) return false;
+    await travail();
+    return true;
+  });
+  if (!libre) fin({ etat: "arret", analysees: 0, message: "Analyse déjà en cours dans l'application ouverte." });
+}
 
+async function travail() {
   etatTexte("Lecture des données…");
   await charger(etatTexte);
   etatTexte("Nouvelles photos de OneDrive…");
