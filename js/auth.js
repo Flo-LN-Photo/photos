@@ -121,7 +121,7 @@ export async function seDeconnecter() {
   try { for (const k of Object.keys(localStorage)) if (k.startsWith("pf.")) localStorage.removeItem(k); } catch { /* rien */ }
   try { sessionStorage.clear(); } catch { /* rien */ }
   try { await caches.delete("pf-donnees-v1"); } catch { /* rien */ }
-  // papiers épinglés et musique gardée hors ligne (onglets Papiers et Musique)
-  for (const c of ["pf-papiers-v1", "pf-musique-v1"]) { try { await caches.delete(c); } catch { /* rien */ } }
+  // papiers épinglés et musique gardée hors ligne (onglets Papiers et Musique), visages découpés (memoire-visages.js)
+  for (const c of ["pf-papiers-v1", "pf-musique-v1", "pf-visages-v1"]) { try { await caches.delete(c); } catch { /* rien */ } }
   location.assign(AUTORITE + "/logout?post_logout_redirect_uri=" + encodeURIComponent(redirection()));
 }
