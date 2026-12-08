@@ -1989,11 +1989,12 @@ function noterMesures() {
       + `plus lente ${(t[t.length - 1] / 1000).toFixed(1)} s, plus de 2 s : ${t.filter((x) => x > 2000).length}` : null,
     s.surcharges ? `OneDrive « trop de demandes » : ${s.surcharges} fois (${Object.entries(s.parGenre).map(([g, n]) => `${g} ${n}`).join(", ")}), attente imposée jusqu'à ${s.attenteMax} s` : null,
     s.coupures ? `sans réponse de OneDrive : ${s.coupures} fois` : null,
+    s.demandes ? `demandes à OneDrive : ${s.demandes}` : null,
     `demandes simultanées jusqu'à ${s.simultaneesMax}`,
     blocages.n ? `page bloquée ${blocages.n} fois, jusqu'à ${(blocages.max / 1000).toFixed(1)} s` : null,
     `réseau ${reseau}`].filter(Boolean).join(" ; "));
   mesuresVis.length = 0; mesureGrille = null; mesureAffichage = null;
-  Object.assign(s, { surcharges: 0, attenteMax: 0, coupures: 0, simultaneesMax: s.simultanees, parGenre: {} });
+  Object.assign(s, { surcharges: 0, attenteMax: 0, coupures: 0, simultaneesMax: s.simultanees, parGenre: {}, demandes: 0 });
   blocages.n = 0; blocages.max = 0;
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") noterMesures(); });
