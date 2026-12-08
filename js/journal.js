@@ -261,6 +261,11 @@ const parJournal = (p) => !p.cat || !visagesDuCatalogue(p);
 // visages oubliés sur des photos du catalogue qui en ont déjà ; ils s'AJOUTENT à ceux du catalogue (entrée marquée
 // « complement »). Comme les visages ajoutés à la main, ceux du passage précédent sont retirés avant d'être reposés.
 const parJournalOuComplement = (p, a) => parJournal(p) || !!a?.complement;
+// Visages en complément des photos RÉCENTES (2026-12-08, detecter_petits.py --complements-recentes) : rangés dans les
+// journaux sous la clé « <photo>+c », jamais sous celle de la photo : leurs numéros (« <photo>+c#<n> ») ne peuvent pas se
+// confondre avec ceux de l'analyse qu'ils complètent, ni les noms déjà donnés à cette analyse.
+export const COMPLEMENT = "+c";
+export const photoDe = (id) => (String(id).endsWith(COMPLEMENT) ? String(id).slice(0, -COMPLEMENT.length) : String(id));
 let complementsPoses = [];
 // Nommé d'office au-dessus d'un seuil (2026-12-08, demande : « la reconnaissance se trompe très peu, mais me demande de
 // tout confirmer », puis « un seuil différent selon les personnes »). Les seuils viennent de seuils/auto.json, calculé sur
@@ -323,13 +328,16 @@ const visageDuJournal = (id, c, v, k, niveau = v.niveau) => {
 function appliquerJournaux() {
   for (const [liste, v] of complementsPoses) { const i = liste.indexOf(v); if (i >= 0) liste.splice(i, 1); }
   complementsPoses = [];
-  for (const [id, a] of Object.entries(fusion.photos)) {
-    const p = etat.parId.get(id);
+  // les visages en complément des photos récentes (« <photo>+c ») après les analyses qu'ils complètent
+  const entrees = Object.entries(fusion.photos).sort(([a], [b]) => a.endsWith(COMPLEMENT) - b.endsWith(COMPLEMENT));
+  for (const [id, a] of entrees) {
+    const p = etat.parId.get(photoDe(id));
     if (!p) continue;
     const niveaux = niveauxEffectifs(a.visages);
-    if (!parJournal(p)) {
+    if (!parJournal(p) || id !== p.id) {
       if (!a.complement) continue;
       const liste = etat.visages.get(p.c);
+      if (!liste) continue;
       a.visages.forEach((v, k) => { const w = { ...visageDuJournal(id, p.c, v, k, niveaux[k]), complement: true }; liste.push(w); complementsPoses.push([liste, w]); });
       continue;
     }
@@ -379,7 +387,7 @@ function appliquerRotations() {
     for (const v of etat.visages.get(p.c) || []) {
       if (!v.b0) v.b0 = v.b;
       // r : rotation en vigueur quand le cadre a été repéré (analyses et cadres tracés depuis le 2026-12-02 ; catalogue : 0)
-      const source = v.ajout ? fusion.decisions[v.id] : v.nouveau ? fusion.photos[id] : null;
+      const source = v.ajout ? fusion.decisions[v.id] : v.nouveau ? fusion.photos[String(v.id).split("#")[0]] : null;
       let tours;
       if (!source) tours = d.k;
       else if (typeof source.r === "number") tours = d.k - source.r;
@@ -433,7 +441,7 @@ export function exemples() {
     }
     const m = /^(.+)#(\d+)$/.exec(cle);
     if (!m || cle.startsWith("cat:")) continue;
-    const a = fusion.photos[m[1]], p = etat.parId.get(m[1]);
+    const a = fusion.photos[m[1]], p = etat.parId.get(photoDe(m[1]));
     if (!a || !p || !parJournalOuComplement(p, a)) continue;
     recents.push({ photo: m[1], k: +m[2], nom: d.nom, n: a.visages.length, e: a.visages[+m[2]]?.e });
   }
@@ -484,7 +492,7 @@ export async function empreintes() {
 export function aConfirmer() {
   const out = [];
   for (const [id, a] of Object.entries(fusion.photos)) {
-    const p = etat.parId.get(id);
+    const p = etat.parId.get(photoDe(id));
     if (!p || !parJournalOuComplement(p, a) || p.q) continue;
     const actuels = etat.visages.get(p.c) || [];
     const niveaux = niveauxEffectifs(a.visages);
@@ -501,7 +509,8 @@ export function aConfirmer() {
         w = { ...v, niveau, auto: ev.auto, score: ev.proba ?? v.score,
           top: ev.auto ? [[ev.auto, ev.proba ?? 0], ...(v.top || []).filter(([n]) => n !== ev.auto)] : v.top };
       }
-      if (w.niveau === "confirmer" || w.niveau === "a_nommer") out.push({ id, k, v: w });
+      // id : la photo ; cle : le visage (« <photo>+c#<n> » pour un visage en complément d'une photo récente)
+      if (w.niveau === "confirmer" || w.niveau === "a_nommer") out.push({ id: p.id, cle: id + "#" + k, k, v: w });
     });
   }
   return out.sort((a, b) => b.v.score - a.v.score);
