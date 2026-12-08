@@ -42,7 +42,7 @@ function visagesDe(nom) {
 }
 
 function vignette(x) {
-  const cv = el("canvas", { width: 120, height: 120 });
+  const cv = el("canvas", { width: 240, height: 240 });
   const taille = Math.max(x.v.b[2], x.v.b[3]) < 0.12 ? "c1600x1600" : "c800x800";   // petit visage : image plus grande
   cv._dessiner = () => mini.demander(x.p.id, (u) => {
     if (!u) return;
@@ -51,7 +51,7 @@ function vignette(x) {
     img.onload = () => {
       const W = img.naturalWidth, H = img.naturalHeight, [bx, by, bw, bh] = x.v.b;
       const s = Math.max(bw * W, bh * H) * 1.35, cx = (bx + bw / 2) * W, cy = (by + bh / 2) * H;
-      cv.getContext("2d").drawImage(img, cx - s / 2, cy - s / 2, s, s, 0, 0, 120, 120);
+      cv.getContext("2d").drawImage(img, cx - s / 2, cy - s / 2, s, s, 0, 0, 240, 240);
     };
     img.src = u;
   }, taille);
