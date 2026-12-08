@@ -241,10 +241,12 @@ export const decisionDe = (cle) => { const d = fusion.decisions[cle]; return d &
 // Une photo entrée depuis dans le catalogue (nouvel export après un passage de TriPhotos) garde les visages du
 // catalogue : son entrée de journal est ignorée.
 export function appliquer() {
+  annulerPromotions();
   appliquerJournaux();
   appliquerRotations();
   P.appliquer();   // noms proposés recalculés (propositions.js)
-  N.appliquer();   // renommages et réunions de noms (noms.js), toujours en dernier
+  N.appliquer();   // renommages et réunions de noms (noms.js)
+  promouvoir();    // nommés d'office au-dessus du seuil de la personne, sur les noms définitifs
 }
 // Photo dont les visages viennent des journaux : toute photo récente, et depuis le 2026-12-01 les photos du catalogue
 // SANS aucun visage dans la base (2e détection faite sur le PC, scripts\detecter_plus.py, journal « pc-scrfd »).
@@ -256,18 +258,57 @@ const parJournal = (p) => !p.cat || !visagesDuCatalogue(p);
 // « complement »). Comme les visages ajoutés à la main, ceux du passage précédent sont retirés avant d'être reposés.
 const parJournalOuComplement = (p, a) => parJournal(p) || !!a?.complement;
 let complementsPoses = [];
-// Nommé d'office au-dessus de SEUIL_AUTO (2026-12-08, demande : « la reconnaissance se trompe très peu, mais me
-// demande de tout confirmer »). Mesuré sur 1 007 décisions prises dans l'application : au-dessus de 0,65, 113 noms proposés, 113 justes (0,60 :
-// 98,3 %) ; les petits visages (3e détection) : 28 sur 28. Un visage « à confirmer » dont le score atteint SEUIL_AUTO devient
-// « sûr », sauf si ce nom est déjà sûr sur la même photo (jamais deux fois la même personne d'office).
+// Nommé d'office au-dessus d'un seuil (2026-12-08, demande : « la reconnaissance se trompe très peu, mais me demande de
+// tout confirmer », puis « un seuil différent selon les personnes »). Les seuils viennent de seuils/auto.json, calculé sur
+// le PC par scripts\seuils_auto.py d'après toutes les décisions prises dans l'application (4 795 le 2026-12-08) : pour
+// chaque personne, le plus petit score au-dessus duquel ses noms proposés sont justes (au moins 20 visages, environ
+// 1 erreur pour 200 au plus) ; sinon le seuil commun, relevé au-dessus de ses erreurs. Sans ce fichier : SEUIL_AUTO.
+// Un visage « à confirmer » qui atteint le seuil de son nom devient « sûr », sauf si ce nom est déjà sûr sur la même
+// photo (jamais deux fois la même personne d'office).
 export const SEUIL_AUTO = 0.65;
+let seuilsAuto = null;   // { commun, personnes: { nom: seuil | null } }
+export async function chargerSeuils() {
+  try { seuilsAuto = (await lireJsonAppli("seuils/auto.json")).donnees; }
+  catch (e) { if (e.status !== 404) console.warn("seuils automatiques", e); }
+}
+export function seuilAuto(nom) {
+  const s = seuilsAuto;
+  if (!s || typeof s.commun !== "number") return SEUIL_AUTO;
+  const pers = s.personnes || {};
+  const n = nom in pers ? nom : N.canon(nom);
+  if (n in pers) return pers[n] === null ? Infinity : pers[n];
+  // nom renommé ou réuni : le plus prudent des seuils de ses anciens noms
+  const anciens = Object.keys(pers).filter((a) => N.canon(a) === n).map((a) => (pers[a] === null ? Infinity : pers[a]));
+  return anciens.length ? Math.max(...anciens) : s.commun;
+}
+export const definirSeuils = (s) => { seuilsAuto = s; };   // tests
 function niveauxEffectifs(visages) {
-  const surs = new Set(visages.filter((v) => v.niveau === "sur" && v.auto).map((v) => v.auto));
+  const surs = new Set(visages.filter((v) => v.niveau === "sur" && v.auto).map((v) => N.canon(v.auto)));
   const out = visages.map((v) => v.niveau);
-  [...visages.keys()].filter((k) => visages[k].niveau === "confirmer" && visages[k].auto && (visages[k].score ?? 0) >= SEUIL_AUTO)
+  [...visages.keys()].filter((k) => visages[k].niveau === "confirmer" && visages[k].auto && (visages[k].score ?? 0) >= seuilAuto(visages[k].auto))
     .sort((a, b) => visages[b].score - visages[a].score)
-    .forEach((k) => { if (!surs.has(visages[k].auto)) { surs.add(visages[k].auto); out[k] = "sur"; } });
+    .forEach((k) => { const n = N.canon(visages[k].auto); if (!surs.has(n)) { surs.add(n); out[k] = "sur"; } });
   return out;
+}
+// Même règle sur tous les visages affichés (catalogue et noms recalculés compris), après les renommages : un visage
+// « à confirmer » (niveau 1) sans nom donné passe « sûr » (niveau 2) ; marqué « promu » pour être remis au passage suivant.
+let promus = [];
+function annulerPromotions() {
+  for (const v of promus) if (v.promu) { v.niveau = 1; delete v.promu; }
+  promus = [];
+}
+function promouvoir() {
+  for (const vs of etat.visages.values()) {
+    const cands = vs.filter((v) => !v.nom && v.auto && v.niveau === 1 && !v.ajout && (v.proba ?? 0) >= seuilAuto(v.auto));
+    if (!cands.length) continue;
+    const surs = new Set(vs.filter((v) => (v.niveau === 2 && v.auto && !v.nom)).map((v) => v.auto));
+    for (const v of vs) if (v.nom) surs.add(v.nom);
+    for (const v of cands.sort((a, b) => (b.proba ?? 0) - (a.proba ?? 0))) {
+      if (surs.has(v.auto)) continue;
+      surs.add(v.auto);
+      v.niveau = 2; v.promu = true; promus.push(v);
+    }
+  }
 }
 const visageDuJournal = (id, c, v, k, niveau = v.niveau) => {
   const d = decisionDe(id + "#" + k);
