@@ -251,7 +251,9 @@ export function afficher() {
       } }, "Renommer"),
       el("button", { class: reordonner ? "principal" : "", "aria-pressed": String(reordonner), onclick: () => { reordonner = !reordonner; afficher(); } }, reordonner ? "Terminer" : "Réordonner"),
       el("button", { class: "principal", onclick: () => { prepaOuverte = !prepaOuverte; afficher(); } }, "Préparer l'album…"),
-      el("button", { disabled: telechEnCours || !ph.length, onclick: () => telecharger(a, ph) }, "Tout télécharger"),
+      el("button", { disabled: telechEnCours || !ph.length, onclick: () => telecharger(a, ph, false) }, "Tout télécharger"),
+      ...(typeof window.showDirectoryPicker === "function"
+        ? [el("button", { disabled: telechEnCours || !ph.length, title: "Dans un dossier choisi (reprise possible après une coupure)", onclick: () => telecharger(a, ph, true) }, "… dans un dossier")] : []),
       el("button", { class: "danger", onclick: async () => {
         if (await confirmer({ titre: `Supprimer l'album « ${a.nom} » ?`, bouton: "Supprimer l'album",
           texte: "Seule la liste est supprimée, sur tous les appareils : les photos restent dans OneDrive."
@@ -283,14 +285,17 @@ export function afficher() {
 // sautés (relance après une coupure). Sinon : un téléchargement par fichier, dans « Téléchargements ».
 let telechEnCours = false, telechTexte = "";
 const infoTelech = el("p", { class: "petit marge", "aria-live": "polite" });
-async function telecharger(a, ph) {
+// Retour du 2026-12-13 : Chrome refuse de choisir « Téléchargements » lui-même (« fichiers système ») ; le bouton principal
+// envoie donc tout droit dans Téléchargements, le choix d'un dossier reste à côté (sous-dossier à créer dans la fenêtre).
+async function telecharger(a, ph, dansDossier) {
   if (telechEnCours || !ph.length) return;
   const total = ph.reduce((s, x) => s + (x.taille || 0), 0);
-  const parDossier = typeof window.showDirectoryPicker === "function";
+  const parDossier = dansDossier && typeof window.showDirectoryPicker === "function";
+  const prefixe = nomFichier(a.nom);
   if (!(await confirmer({ titre: "Tout télécharger sur cet appareil ?", bouton: parDossier ? "Choisir le dossier" : "Télécharger", danger: false,
-    texte: `${pluriel(ph.length, "fichier", "fichiers")} à la taille d'origine, environ ${mo(total)}, nommés dans l'ordre de l'album (« 001 - … »). `
-      + (parDossier ? `Choisissez ensuite un dossier HORS de OneDrive (sinon les photos y seraient en double) : un dossier « ${nomFichier(a.nom)} » y est créé.`
-        : "Ils arrivent un par un dans le dossier Téléchargements ; le navigateur peut demander d'autoriser plusieurs téléchargements.") }))) return;
+    texte: `${pluriel(ph.length, "fichier", "fichiers")} à la taille d'origine, environ ${mo(total)}, dans l'ordre de l'album. `
+      + (parDossier ? `Choisissez ensuite un dossier HORS de OneDrive. Chrome refuse « Téléchargements » lui-même : créez-y un dossier (« Nouveau dossier ») et choisissez-le. Un dossier « ${prefixe} » y est créé.`
+        : `Ils arrivent un par un dans le dossier Téléchargements, nommés « ${prefixe} 001 - … ». Le navigateur demande une fois d'autoriser plusieurs téléchargements : acceptez.`) }))) return;
   let rep = null;
   if (parDossier) {
     try { rep = await window.showDirectoryPicker({ id: "pf-album", mode: "readwrite", startIn: "downloads" }); }
@@ -322,7 +327,7 @@ async function telecharger(a, ph) {
         await r.body.pipeTo(w);   // écrit au fil de l'eau (vidéos comprises), fichier fermé à la fin
       } else {
         const u = URL.createObjectURL(await r.blob());
-        const lien = el("a", { href: u, download: nom, style: "display:none" });
+        const lien = el("a", { href: u, download: `${prefixe} ${nom}`, style: "display:none" });
         document.body.append(lien); lien.click(); lien.remove();
         setTimeout(() => URL.revokeObjectURL(u), 60000);
         await new Promise((ok) => setTimeout(ok, 400));
@@ -334,7 +339,7 @@ async function telecharger(a, ph) {
   try {
     montrer("Téléchargement…");
     const travail = async () => { while (k < ph.length) { const i = k++; await une(ph[i], i); } };
-    await Promise.all(rep ? [travail(), travail(), travail()] : [travail()]);
+    await Promise.all(rep ? [travail(), travail(), travail()] : [travail(), travail()]);
     const bilan = `Téléchargé : ${pluriel(faits, "fichier", "fichiers")}${deja ? `, ${deja} déjà là` : ""}${echecs ? `, ${echecs} en échec (relancez : seuls les manquants seront repris)` : ""}`
       + (rep ? ` dans le dossier « ${rep.name} ».` : " dans Téléchargements.");
     montrer(bilan);
