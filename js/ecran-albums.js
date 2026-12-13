@@ -251,6 +251,7 @@ export function afficher() {
       } }, "Renommer"),
       el("button", { class: reordonner ? "principal" : "", "aria-pressed": String(reordonner), onclick: () => { reordonner = !reordonner; afficher(); } }, reordonner ? "Terminer" : "Réordonner"),
       el("button", { class: "principal", onclick: () => { prepaOuverte = !prepaOuverte; afficher(); } }, "Préparer l'album…"),
+      el("button", { disabled: telechEnCours || !ph.length, onclick: () => telecharger(a, ph) }, "Tout télécharger"),
       el("button", { class: "danger", onclick: async () => {
         if (await confirmer({ titre: `Supprimer l'album « ${a.nom} » ?`, bouton: "Supprimer l'album",
           texte: "Seule la liste est supprimée, sur tous les appareils : les photos restent dans OneDrive."
@@ -260,6 +261,7 @@ export function afficher() {
       } }, "Supprimer")),
     el("p", { class: "petit marge" }, pluriel(ph.length, "photo", "photos") + (manquantes ? ` (${pluriel(manquantes, "n'est plus dans OneDrive", "ne sont plus dans OneDrive")})` : "")
       + (reordonner ? " · ◀ ▶ déplacent une photo d'un rang, son numéro la place directement à un rang, ✕ la retire de l'album (l'original reste)." : " · touchez une photo pour la voir.")),
+    ...(telechTexte ? [infoTelech] : []),
     ...(prepaOuverte ? [panneauPreparation(a, ph)] : []),
     el("div", { class: "album-photos" }, ...ph.map((p, i) => reordonner
       ? vignette(p, "album-photo", [el("span", { class: "rang", role: "button", "aria-label": `Placer à un autre rang (actuellement ${i + 1})`, onclick: (e) => {
@@ -272,6 +274,73 @@ export function afficher() {
         el("span", { role: "button", "aria-label": "Plus tard", onclick: (e) => { e.stopPropagation(); placer(i, i + 1); } }, "▶"))])
       : (() => { const b = vignette(p, "album-photo", [el("span", { class: "rang" }, String(i + 1))]); b.addEventListener("click", () => ouvrirDans(ph, i)); return b; })())),
   );
+}
+
+// ------------------------------------------------------------------ téléchargement sur l'appareil (2026-12-13)
+// « Tout télécharger » (demande : « un bouton pour tout télécharger sur l'appareil, en l'occurrence mon PC ») : fichiers
+// d'origine, dans l'ordre de l'album (« 001 - … »). Navigateur qui sait écrire dans un dossier (Chrome, Edge sur PC) : on
+// choisit un dossier, un sous-dossier au nom de l'album y est créé, les fichiers déjà présents à la même taille sont
+// sautés (relance après une coupure). Sinon : un téléchargement par fichier, dans « Téléchargements ».
+let telechEnCours = false, telechTexte = "";
+const infoTelech = el("p", { class: "petit marge", "aria-live": "polite" });
+async function telecharger(a, ph) {
+  if (telechEnCours || !ph.length) return;
+  const total = ph.reduce((s, x) => s + (x.taille || 0), 0);
+  const parDossier = typeof window.showDirectoryPicker === "function";
+  if (!(await confirmer({ titre: "Tout télécharger sur cet appareil ?", bouton: parDossier ? "Choisir le dossier" : "Télécharger", danger: false,
+    texte: `${pluriel(ph.length, "fichier", "fichiers")} à la taille d'origine, environ ${mo(total)}, nommés dans l'ordre de l'album (« 001 - … »). `
+      + (parDossier ? `Choisissez ensuite un dossier HORS de OneDrive (sinon les photos y seraient en double) : un dossier « ${nomFichier(a.nom)} » y est créé.`
+        : "Ils arrivent un par un dans le dossier Téléchargements ; le navigateur peut demander d'autoriser plusieurs téléchargements.") }))) return;
+  let rep = null;
+  if (parDossier) {
+    try { rep = await window.showDirectoryPicker({ id: "pf-album", mode: "readwrite", startIn: "downloads" }); }
+    catch (e) { if (e.name === "AbortError") return; message("Dossier impossible à ouvrir : " + messageErreur(e) + "."); return; }
+    rep = await rep.getDirectoryHandle(nomFichier(a.nom), { create: true });
+  }
+  if (!(await sessionPrete())) return;
+  telechEnCours = true;
+  const montrer = (t) => { telechTexte = t; infoTelech.textContent = t; if (estOuvert() && ouvertId === a.id && !infoTelech.isConnected) afficher(); };
+  let verrou = null;
+  try { verrou = await navigator.wakeLock?.request("screen"); } catch { /* refusé : tant pis */ }
+  const chiffres = Math.max(3, String(ph.length).length);
+  let faits = 0, deja = 0, echecs = 0, k = 0;
+  const une = async (p, i) => {
+    const nom = `${String(i + 1).padStart(chiffres, "0")} - ${nomFichier(p.nom)}`;
+    try {
+      if (rep) {
+        try {
+          const f = await (await rep.getFileHandle(nom)).getFile();
+          if (p.taille && f.size === p.taille) { deja++; return; }
+        } catch { /* absent : à télécharger */ }
+      }
+      const it = await graph(`/me/drive/items/${p.id}?select=id,@microsoft.graph.downloadUrl`);
+      if (!it["@microsoft.graph.downloadUrl"]) throw new Error("adresse de téléchargement absente");
+      const r = await fetch(it["@microsoft.graph.downloadUrl"]);
+      if (!r.ok) throw new Error(`téléchargement ${r.status}`);
+      if (rep) {
+        const w = await (await rep.getFileHandle(nom, { create: true })).createWritable();
+        await r.body.pipeTo(w);   // écrit au fil de l'eau (vidéos comprises), fichier fermé à la fin
+      } else {
+        const u = URL.createObjectURL(await r.blob());
+        const lien = el("a", { href: u, download: nom, style: "display:none" });
+        document.body.append(lien); lien.click(); lien.remove();
+        setTimeout(() => URL.revokeObjectURL(u), 60000);
+        await new Promise((ok) => setTimeout(ok, 400));
+      }
+      faits++;
+    } catch (e) { echecs++; console.warn("téléchargement album", p.nom, e); }
+    finally { montrer(`Téléchargement : ${nf.format(faits + deja + echecs)} / ${nf.format(ph.length)}${echecs ? ` (${echecs} en échec)` : ""}…`); }
+  };
+  try {
+    montrer("Téléchargement…");
+    const travail = async () => { while (k < ph.length) { const i = k++; await une(ph[i], i); } };
+    await Promise.all(rep ? [travail(), travail(), travail()] : [travail()]);
+    const bilan = `Téléchargé : ${pluriel(faits, "fichier", "fichiers")}${deja ? `, ${deja} déjà là` : ""}${echecs ? `, ${echecs} en échec (relancez : seuls les manquants seront repris)` : ""}`
+      + (rep ? ` dans le dossier « ${rep.name} ».` : " dans Téléchargements.");
+    montrer(bilan);
+    message(bilan, null, null, 10000);
+    noter("album", `Album « ${a.nom} » téléchargé sur l'appareil : ${faits} fichiers, ${deja} déjà là, ${echecs} en échec`);
+  } finally { telechEnCours = false; verrou?.release?.().catch(() => {}); if (estOuvert()) afficher(); }
 }
 
 // ------------------------------------------------------------------ préparation (copie dans OneDrive)
